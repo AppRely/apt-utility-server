@@ -45,6 +45,7 @@ from .serializers import (
     UndoSerializer,
     FrameConfusionRowSerializer,
     FrameTimelineSerializer,
+    InterpolateAllTrajectoriesSerializer,
     InterpolateTrajectorySerializer,
     NextBreakRequestSerializer,
     NextBreakResponseSerializer,
@@ -2062,6 +2063,33 @@ class VideoViewSet(viewsets.ModelViewSet):
 
         result = serializer.execute()
 
+        return Response(
+            {
+                "status": "success",
+                "data": result,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @swagger_auto_schema(
+        method="post",
+        operation_description=(
+            "Fill internal missing frame gaps across all active trajectories in a project."
+        ),
+        request_body=InterpolateAllTrajectoriesSerializer,
+    )
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="interpolate-all-trajectories",
+    )
+    def interpolate_all_trajectories(self, request, pk=None):
+        serializer = InterpolateAllTrajectoriesSerializer(
+            data=request.data or {},
+            context={"project_id": pk},
+        )
+        serializer.is_valid(raise_exception=True)
+        result = serializer.execute()
         return Response(
             {
                 "status": "success",

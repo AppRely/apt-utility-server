@@ -1563,6 +1563,33 @@ class InterpolateTrajectorySerializer(serializers.Serializer):
         )
 
 
+class InterpolateAllTrajectoriesSerializer(serializers.Serializer):
+
+    object_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=0),
+        required=False,
+        allow_empty=False,
+    )
+
+    def validate(self, data):
+        project_id = self.context["project_id"]
+        try:
+            project_id_int = int(project_id)
+        except (TypeError, ValueError):
+            raise serializers.ValidationError({"project_id": "Invalid project"})
+
+        if not Project.objects.filter(project_id=project_id_int).exists():
+            raise serializers.ValidationError({"project_id": "Invalid project"})
+
+        return data
+
+    def execute(self):
+        return TrajectoryInterpolationService.interpolate_all(
+            project_id=int(self.context["project_id"]),
+            object_ids=self.validated_data.get("object_ids"),
+        )
+
+
 class NextBreakRequestSerializer(serializers.Serializer):
     object_id = serializers.IntegerField(min_value=0)
     current_frame = serializers.IntegerField(min_value=0)

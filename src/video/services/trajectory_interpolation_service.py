@@ -3,6 +3,7 @@ from django.db import connection, transaction
 from ..models import (
     FrameObject,
     ObjectTrack,
+    Project,
     VideoFrame,
 )
 
@@ -14,6 +15,89 @@ from rest_framework.exceptions import ValidationError
 class TrajectoryInterpolationService:
 
     MAX_GAP = 10
+
+    @staticmethod
+    def _lock_project(project_id):
+        """Acquire a row lock on Project so concurrent interpolations serialize."""
+        try:
+            return Project.objects.select_for_update().get(project_id=project_id)
+        except Project.DoesNotExist:
+            raise ValidationError({"project_id": "Invalid project"})
+
+    @staticmethod
+    def _has_compatible_coordinates(start_coordinates, end_coordinates):
+        """Verify two coordinate arrays can be linearly interpolated point-for-point."""
+        if (
+            not isinstance(start_coordinates, list)
+            or not isinstance(end_coordinates, list)
+            or len(start_coordinates) == 0
+            or len(start_coordinates) != len(end_coordinates)
+        ):
+            return False
+        for start_point, end_point in zip(start_coordinates, end_coordinates):
+            if (
+                not isinstance(start_point, (list, tuple))
+                or not isinstance(end_point, (list, tuple))
+                or len(start_point) != len(end_point)
+            ):
+                return False
+            for s_val, e_val in zip(start_point, end_point):
+                if (
+                    isinstance(s_val, bool)
+                    or isinstance(e_val, bool)
+                    or not isinstance(s_val, (int, float))
+                    or not isinstance(e_val, (int, float))
+                ):
+                    return False
+        return True
+
+    @classmethod
+    def _build_gap_frame_objects(
+        cls,
+        *,
+        object_id,
+        source_end_frame,
+        target_start_frame,
+        source_coordinates,
+        target_coordinates,
+        confidence,
+        tag,
+        timestamp,
+        frames_by_number,
+        existing_frame_ids,
+    ):
+        """Build interpolated FrameObject instances for one missing frame interval."""
+        total_steps = target_start_frame - source_end_frame
+        gap_rows = []
+        for frame_no in range(source_end_frame + 1, target_start_frame):
+            frame_id = frames_by_number.get(frame_no)
+            if frame_id is None:
+                raise VideoFrame.DoesNotExist(
+                    f"VideoFrame matching query does not exist for frame_no={frame_no}."
+                )
+            if frame_id in existing_frame_ids:
+                continue
+
+            step = frame_no - source_end_frame
+            coordinates = cls.interpolate_coordinates(
+                source_coordinates,
+                target_coordinates,
+                total_steps,
+                step,
+            )
+            gap_rows.append(
+                FrameObject(
+                    frame_id=frame_id,
+                    object_id=object_id,
+                    coordinates=coordinates,
+                    confidence=confidence,
+                    tag=tag,
+                    timestamp=timestamp,
+                    is_active=True,
+                    is_interpolated=True,
+                )
+            )
+        return gap_rows
 
     @staticmethod
     def interpolate_coordinates(
@@ -73,6 +157,23 @@ class TrajectoryInterpolationService:
 
         return interpolated
 
+    @staticmethod
+    def _persist_frame_objects(rows_to_create):
+        """Bulk-insert FrameObject rows and return created primary keys."""
+        if not rows_to_create:
+            return []
+        if connection.features.can_return_rows_from_bulk_insert:
+            FrameObject.objects.bulk_create(
+                rows_to_create,
+                batch_size=SnapshotBuilder.batch_size(),
+            )
+            return [row.pk for row in rows_to_create]
+        created_ids = []
+        for row in rows_to_create:
+            row.save(force_insert=True)
+            created_ids.append(row.pk)
+        return created_ids
+
     @classmethod
     @transaction.atomic
     def interpolate(
@@ -88,6 +189,8 @@ class TrajectoryInterpolationService:
         end_frame=None,
         update_track=True,
     ):
+        cls._lock_project(project_id)
+
         if (
             object_id is not None
             and start_frame is not None
@@ -242,57 +345,20 @@ class TrajectoryInterpolationService:
                 is_active=True,
             ).values_list("frame_id", flat=True)
         )
-        rows_to_create = []
-        for frame_no in frame_numbers:
-            frame_id = frames_by_number.get(frame_no)
-            if frame_id is None:
-                # Preserve the original DoesNotExist behaviour for malformed
-                # projects with a missing VideoFrame.
-                frame_id = VideoFrame.objects.get(
-                    project_id_id=project_id,
-                    frame_no=frame_no,
-                ).id
-            if frame_id in existing_frame_ids:
-                continue
+        rows_to_create = cls._build_gap_frame_objects(
+            object_id=source_object_id,
+            source_end_frame=source_end_frame,
+            target_start_frame=target_start_frame,
+            source_coordinates=source_row.coordinates,
+            target_coordinates=target_row.coordinates,
+            confidence=source_row.confidence,
+            tag=source_row.tag,
+            timestamp=source_row.timestamp,
+            frames_by_number=frames_by_number,
+            existing_frame_ids=existing_frame_ids,
+        )
 
-            step = (
-                frame_no
-                -
-                source_end_frame
-            )
-
-            coordinates = cls.interpolate_coordinates(
-                source_row.coordinates,
-                target_row.coordinates,
-                total_steps,
-                step,
-            )
-
-            rows_to_create.append(FrameObject(
-                frame_id=frame_id,
-                object_id=source_object_id,
-                coordinates=coordinates,
-                confidence=source_row.confidence,
-                tag=source_row.tag,
-                timestamp=source_row.timestamp,
-                is_active=True,
-                is_interpolated=True,
-            ))
-
-        if rows_to_create:
-            # Modern Django backends return primary keys from bulk inserts.  A
-            # row-by-row fallback retains snapshot correctness on backends
-            # that cannot return them.
-            if connection.features.can_return_rows_from_bulk_insert:
-                FrameObject.objects.bulk_create(
-                    rows_to_create,
-                    batch_size=SnapshotBuilder.batch_size(),
-                )
-                created_frame_ids = [row.pk for row in rows_to_create]
-            else:
-                for row in rows_to_create:
-                    row.save(force_insert=True)
-                    created_frame_ids.append(row.pk)
+        created_frame_ids = cls._persist_frame_objects(rows_to_create)
 
         # =====================================
         # UPDATE TRACK
@@ -399,3 +465,178 @@ class TrajectoryInterpolationService:
             },
         )
         return { "source_object_id": source_object_id, "target_object_id": target_object_id, "frames_created": len(created_frame_ids), "updated_end_frame": source_track.end_frame, }
+
+    @classmethod
+    @transaction.atomic
+    def interpolate_all(cls, *, project_id, object_ids=None):
+        """Fill missing internal frame gaps across active project trajectories in bulk."""
+        cls._lock_project(project_id)
+
+        tracks_qs = ObjectTrack.objects.select_for_update().filter(
+            project_id_id=project_id,
+            object_status=1,
+        )
+        if object_ids is not None:
+            unique_object_ids = list(dict.fromkeys(object_ids))
+            tracks_qs = tracks_qs.filter(object_id__in=unique_object_ids)
+
+        active_tracks = list(tracks_qs.order_by("object_id", "start_frame"))
+        total_trajectories_found = len(active_tracks)
+
+        if total_trajectories_found == 0:
+            return {
+                "total_trajectories_found": 0,
+                "total_trajectories_processed": 0,
+                "total_trajectories_modified": 0,
+                "total_gaps_filled": 0,
+                "total_frames_created": 0,
+                "skipped": [],
+                "success": True,
+            }
+
+        target_object_ids = list(dict.fromkeys(track.object_id for track in active_tracks))
+        frames_by_number = dict(
+            VideoFrame.objects.filter(project_id_id=project_id).values_list("frame_no", "id")
+        )
+
+        frame_rows = (
+            FrameObject.objects.filter(
+                frame__project_id_id=project_id,
+                object_id__in=target_object_ids,
+                is_active=True,
+            )
+            .order_by("object_id", "frame__frame_no", "id")
+            .values_list(
+                "object_id",
+                "frame__frame_no",
+                "frame_id",
+                "coordinates",
+                "confidence",
+                "tag",
+                "timestamp",
+            )
+        )
+
+        rows_by_object = {}
+        existing_frame_ids_by_object = {}
+        for row in frame_rows:
+            obj_id, frame_no, frame_id = row[0], row[1], row[2]
+            existing_frame_ids_by_object.setdefault(obj_id, set()).add(frame_id)
+            obj_rows = rows_by_object.setdefault(obj_id, [])
+            # Keep the first active row per frame_no if duplicate rows exist.
+            if not obj_rows or obj_rows[-1][1] != frame_no:
+                obj_rows.append(row)
+
+        rows_to_create = []
+        skipped = []
+        modified_object_ids = set()
+        total_gaps_filled = 0
+
+        for track in active_tracks:
+            if track.end_frame - track.start_frame <= 1:
+                continue
+
+            track_rows = [
+                row for row in rows_by_object.get(track.object_id, [])
+                if track.start_frame <= row[1] <= track.end_frame
+            ]
+            if len(track_rows) < 2:
+                continue
+
+            existing_ids = existing_frame_ids_by_object.setdefault(track.object_id, set())
+
+            for prev_row, curr_row in zip(track_rows, track_rows[1:]):
+                prev_frame = prev_row[1]
+                curr_frame = curr_row[1]
+                if curr_frame - prev_frame <= 1:
+                    continue
+
+                prev_coords, curr_coords = prev_row[3], curr_row[3]
+                if not cls._has_compatible_coordinates(prev_coords, curr_coords):
+                    skipped.append({
+                        "object_id": track.object_id,
+                        "start_frame": prev_frame,
+                        "end_frame": curr_frame,
+                        "reason": "coordinate_mismatch",
+                    })
+                    continue
+
+                if any(
+                    frame_no not in frames_by_number
+                    for frame_no in range(prev_frame + 1, curr_frame)
+                ):
+                    skipped.append({
+                        "object_id": track.object_id,
+                        "start_frame": prev_frame,
+                        "end_frame": curr_frame,
+                        "reason": "missing_video_frame",
+                    })
+                    continue
+
+                gap_rows = cls._build_gap_frame_objects(
+                    object_id=track.object_id,
+                    source_end_frame=prev_frame,
+                    target_start_frame=curr_frame,
+                    source_coordinates=prev_coords,
+                    target_coordinates=curr_coords,
+                    confidence=prev_row[4],
+                    tag=prev_row[5],
+                    timestamp=prev_row[6],
+                    frames_by_number=frames_by_number,
+                    existing_frame_ids=existing_ids,
+                )
+                if not gap_rows:
+                    continue
+
+                rows_to_create.extend(gap_rows)
+                existing_ids.update(row.frame_id for row in gap_rows)
+                modified_object_ids.add(track.object_id)
+                total_gaps_filled += 1
+
+        created_frame_ids = cls._persist_frame_objects(rows_to_create)
+
+        if created_frame_ids:
+            after_qs = FrameObject.objects.filter(pk__in=created_frame_ids)
+            frame_snapshot = SnapshotBuilder.build(
+                before_qs_map={},
+                after_qs_map={"FrameObject": after_qs},
+            )
+            before_state = {
+                "ObjectTrack": {
+                    "created": [],
+                    "deleted": [],
+                    "updated": [],
+                }
+            }
+            after_state = {
+                "FrameObject": frame_snapshot["FrameObject"],
+                "ObjectTrack": {
+                    "created": [],
+                    "deleted": [],
+                    "updated": [],
+                },
+            }
+            SnapshotLogger.log(
+                project_id=project_id,
+                operation="interpolate",
+                before_state=before_state,
+                after_state=after_state,
+                objects_data={
+                    "mode": "all_trajectories",
+                    "object_ids": sorted(modified_object_ids),
+                    "total_trajectories_found": total_trajectories_found,
+                    "total_trajectories_modified": len(modified_object_ids),
+                    "total_gaps_filled": total_gaps_filled,
+                    "total_frames_created": len(created_frame_ids),
+                },
+            )
+
+        return {
+            "total_trajectories_found": total_trajectories_found,
+            "total_trajectories_processed": total_trajectories_found,
+            "total_trajectories_modified": len(modified_object_ids),
+            "total_gaps_filled": total_gaps_filled,
+            "total_frames_created": len(created_frame_ids),
+            "skipped": skipped,
+            "success": True,
+        }
