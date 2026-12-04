@@ -15,4 +15,7 @@ Dockerfile
 media/
 db-data/
 apt-utility-launcher/
+launcher-logs/
+start-apt.sh
+stop-apt.sh
 README.md

@@ -3,24 +3,42 @@ set -Eeuo pipefail
 
 # ============================================================
 # APT Utility Launcher - Stop
+# Run directly from apt-utility-server/:
+#   ./stop-apt.sh
+#
 # Stops only launcher-specific Docker Compose projects.
 # Preserves logs, database volumes, and database data.
 # ============================================================
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-PARENT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+resolve_script_dir() {
+    local source="${BASH_SOURCE[0]}"
+    local dir=""
+    while [[ -L "$source" ]]; do
+        dir="$(cd -- "$(dirname -- "$source")" && pwd)"
+        source="$(readlink "$source")"
+        [[ "$source" != /* ]] && source="$dir/$source"
+    done
+    cd -- "$(dirname -- "$source")" && pwd
+}
 
-if [[ -f "$PARENT_DIR/manage.py" && -d "$PARENT_DIR/src" ]]; then
-    BACKEND_DIR="$PARENT_DIR"
+SCRIPT_DIR="$(resolve_script_dir)"
+
+if [[ -f "$SCRIPT_DIR/manage.py" && -d "$SCRIPT_DIR/src" ]]; then
+    BACKEND_DIR="$SCRIPT_DIR"
     PROJECTS_DIR="$(cd -- "$BACKEND_DIR/.." && pwd)"
+    LOG_DIR="$BACKEND_DIR/launcher-logs"
+elif [[ -f "$SCRIPT_DIR/../manage.py" && -d "$SCRIPT_DIR/../src" ]]; then
+    BACKEND_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+    PROJECTS_DIR="$(cd -- "$BACKEND_DIR/.." && pwd)"
+    LOG_DIR="$BACKEND_DIR/launcher-logs"
 else
-    PROJECTS_DIR="$PARENT_DIR"
+    PROJECTS_DIR="$SCRIPT_DIR"
     BACKEND_DIR="$PROJECTS_DIR/apt-utility-server"
+    LOG_DIR="$SCRIPT_DIR/launcher-logs"
 fi
 
 FRONTEND_DIR="${FRONTEND_DIR:-$PROJECTS_DIR/apt-utility-website}"
 
-LOG_DIR="$SCRIPT_DIR/logs"
 FRONTEND_LOG="$LOG_DIR/frontend.log"
 BACKEND_LOG="$LOG_DIR/backend.log"
 
@@ -48,21 +66,10 @@ rotate_log_if_large "$FRONTEND_LOG"
 rotate_log_if_large "$BACKEND_LOG"
 touch "$FRONTEND_LOG" "$BACKEND_LOG"
 
-info() {
-    printf '\n[INFO] %s\n' "$*"
-}
-
-success() {
-    printf '\n[SUCCESS] %s\n' "$*"
-}
-
-warn() {
-    printf '\n[WARNING] %s\n' "$*"
-}
-
-error() {
-    printf '\n[ERROR] %s\n' "$*" >&2
-}
+info()    { printf '\n[INFO] %s\n' "$*"; }
+success() { printf '\n[SUCCESS] %s\n' "$*"; }
+warn()    { printf '\n[WARNING] %s\n' "$*"; }
+error()   { printf '\n[ERROR] %s\n' "$*" >&2; }
 
 # ------------------------------------------------------------
 # Check prerequisites
@@ -99,7 +106,8 @@ find_compose_file() {
     local name
     local found
 
-    # Prefer standard Compose files in the repository root.
+    [[ -d "$directory" ]] || return 1
+
     for name in \
         compose.yaml \
         compose.yml \
@@ -112,7 +120,6 @@ find_compose_file() {
         fi
     done
 
-    # Then try named non-production Compose variants in the root.
     for name in \
         "$directory"/compose.*.yaml \
         "$directory"/compose.*.yml \
@@ -125,28 +132,25 @@ find_compose_file() {
         fi
     done
 
-    # Finally, search a limited depth for standard filenames.
-    if [[ -d "$directory" ]]; then
-        found="$(
-            find "$directory" -maxdepth 3 -type f \
-                \( -name compose.yaml \
-                -o -name compose.yml \
-                -o -name docker-compose.yaml \
-                -o -name docker-compose.yml \) \
-                -print -quit
-        )"
+    found="$(
+        find "$directory" -maxdepth 3 -type f \
+            \( -name compose.yaml \
+            -o -name compose.yml \
+            -o -name docker-compose.yaml \
+            -o -name docker-compose.yml \) \
+            -print -quit
+    )"
 
-        if [[ -n "$found" ]]; then
-            printf '%s\n' "$found"
-            return 0
-        fi
+    if [[ -n "$found" ]]; then
+        printf '%s\n' "$found"
+        return 0
     fi
 
     return 1
 }
 
 # ------------------------------------------------------------
-# Stop one Compose project safely
+# Stop one Compose project safely (works with or without -f)
 # ------------------------------------------------------------
 
 stop_project() {
@@ -154,52 +158,52 @@ stop_project() {
     local project="$2"
     local directory="$3"
     local logfile="$4"
-    local compose_file
-    local running_ids
+    local compose_file=""
+    local running_ids=""
+    local existing_ids=""
 
     info "Stopping $name (project: $project)..."
 
-    # If the repository is missing, do not guess a Compose file.
-    if [[ ! -d "$directory" ]]; then
-        error "$name repository not found: $directory"
-        error "Cannot safely determine its Compose configuration."
-        return 1
+    compose_file="$(find_compose_file "$directory" 2>/dev/null || true)"
+
+    if [[ -n "$compose_file" ]]; then
+        info "$name Compose file: $compose_file"
+    else
+        existing_ids="$(
+            docker ps -aq \
+                --filter "label=com.docker.compose.project=$project" \
+                2>/dev/null || true
+        )"
+        if [[ -z "$existing_ids" ]]; then
+            info "No containers found for $name ($project)."
+            return 0
+        fi
+        warn "$name Compose file was not found under $directory; stopping project containers directly by project name ($project)."
     fi
 
-    if ! compose_file="$(find_compose_file "$directory")"; then
-        error "Compose file not found for $name."
-        error "Expected a Compose file under: $directory"
-        return 1
-    fi
-
-    info "$name Compose file: $compose_file"
-
-    # Capture all command output for future troubleshooting.
     {
         printf '\n[%s] Stopping %s\n' "$(date '+%F %T')" "$name"
         printf 'Project: %s\nCompose file: %s\n' \
-            "$project" "$compose_file"
+            "$project" "${compose_file:-none (project-only)}"
     } >> "$logfile"
 
-    # down removes project containers and networks.
-    # No -v flag is used, so Compose-managed volumes are preserved.
-    if ! "${COMPOSE[@]}" \
-        -p "$project" \
-        -f "$compose_file" \
-        down --remove-orphans >> "$logfile" 2>&1
-    then
-        error "Failed to stop $name."
-        error "Inspect logs: $logfile"
-
-        "${COMPOSE[@]}" \
-            -p "$project" \
-            -f "$compose_file" \
-            ps >> "$logfile" 2>&1 || true
-
-        return 1
+    # Never pass -v: preserve Compose-managed volumes and ./db-data.
+    if [[ -n "$compose_file" ]]; then
+        if ! "${COMPOSE[@]}" -p "$project" -f "$compose_file" \
+            down --remove-orphans >> "$logfile" 2>&1; then
+            warn "Compose down with -f failed; retrying project-only down for $project..."
+            if ! "${COMPOSE[@]}" -p "$project" down --remove-orphans >> "$logfile" 2>&1; then
+                error "Failed to stop $name. Inspect logs: $logfile"
+                return 1
+            fi
+        fi
+    else
+        if ! "${COMPOSE[@]}" -p "$project" down --remove-orphans >> "$logfile" 2>&1; then
+            error "Failed to stop $name. Inspect logs: $logfile"
+            return 1
+        fi
     fi
 
-    # Verify that no containers from this project remain running.
     if ! running_ids="$(
         docker ps -q \
             --filter "label=com.docker.compose.project=$project"

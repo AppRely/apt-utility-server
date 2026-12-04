@@ -90,16 +90,29 @@ apt-utility-server/
 ├── .env.dist                 # Local environment template
 ├── docker-compose.yml        # Local development services
 ├── Dockerfile                # Python 3.11 application image
-└── manage.py                 # Django command entry point
+├── manage.py                 # Django command entry point
+├── start-apt.sh              # One-command frontend + backend launcher
+└── stop-apt.sh               # Stop launcher Compose stacks safely
 ```
 
 ## Documentation
 
 - [User Guide](docs/USER_GUIDE.md) – Cross-platform setup, application access, operational commands, and troubleshooting.
+- [Launcher Guide](docs/LAUNCHER_GUIDE.md) – One-command startup/shutdown (`./start-apt.sh` / `./stop-apt.sh`), legacy container cleanup, and diagnostics.
 - [API Documentation](docs/API_DOCUMENTATION.md) – Video API groups, endpoint purposes, inputs, formats, and workflows.
 - [Developer Guide](docs/DEVELOPER_GUIDE.md) – Architecture, data flows, models, services, migrations, testing, and contribution workflow.
 
 ## Quick Start
+
+### Option A: Start full stack (Backend + Frontend) with the launcher
+
+```bash
+./start-apt.sh
+```
+
+Stop both launcher stacks later with `./stop-apt.sh` (database data in `db-data/` is preserved). See the [Launcher Guide](docs/LAUNCHER_GUIDE.md) for `--pull`, `--current-branch`, and troubleshooting.
+
+### Option B: Start Backend services manually
 
 1. Clone the repository and enter its directory.
 2. Copy `.env.dist` to `.env` and replace the development placeholders.

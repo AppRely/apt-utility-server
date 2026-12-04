@@ -40,4 +40,5 @@ static
 media/track_folder/
 media/video_folder/
 media/trk_exports
+launcher-logs/
 apt-utility-launcher/logs/
