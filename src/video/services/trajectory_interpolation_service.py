@@ -466,6 +466,22 @@ class TrajectoryInterpolationService:
         )
         return { "source_object_id": source_object_id, "target_object_id": target_object_id, "frames_created": len(created_frame_ids), "updated_end_frame": source_track.end_frame, }
 
+    @staticmethod
+    def _build_created_frame_snapshot(created_frame_ids):
+        """Capture created FrameObject rows in bounded PK batches for undo/redo."""
+        batch_size = SnapshotBuilder.batch_size()
+        created_rows = []
+        for offset in range(0, len(created_frame_ids), batch_size):
+            batch_ids = created_frame_ids[offset:offset + batch_size]
+            created_rows.extend(
+                FrameObject.objects.filter(pk__in=batch_ids).order_by("pk").values()
+            )
+        return {
+            "deleted": [],
+            "created": created_rows,
+            "updated": [],
+        }
+
     @classmethod
     @transaction.atomic
     def interpolate_all(cls, *, project_id, object_ids=None):
@@ -529,7 +545,7 @@ class TrajectoryInterpolationService:
 
         rows_to_create = []
         skipped = []
-        modified_object_ids = set()
+        modified_objects_by_id = {}
         total_gaps_filled = 0
 
         for track in active_tracks:
@@ -590,17 +606,29 @@ class TrajectoryInterpolationService:
 
                 rows_to_create.extend(gap_rows)
                 existing_ids.update(row.frame_id for row in gap_rows)
-                modified_object_ids.add(track.object_id)
+                obj_summary = modified_objects_by_id.get(track.object_id)
+                if obj_summary is None:
+                    obj_summary = {
+                        "object_id": track.object_id,
+                        "start_frame": track.start_frame,
+                        "end_frame": track.end_frame,
+                        "gaps_filled": 0,
+                        "frames_created": 0,
+                    }
+                    modified_objects_by_id[track.object_id] = obj_summary
+                else:
+                    obj_summary["start_frame"] = min(obj_summary["start_frame"], track.start_frame)
+                    obj_summary["end_frame"] = max(obj_summary["end_frame"], track.end_frame)
+                obj_summary["gaps_filled"] += 1
+                obj_summary["frames_created"] += len(gap_rows)
                 total_gaps_filled += 1
 
         created_frame_ids = cls._persist_frame_objects(rows_to_create)
+        modified_object_ids = sorted(modified_objects_by_id)
+        modified_objects = [modified_objects_by_id[obj_id] for obj_id in modified_object_ids]
 
         if created_frame_ids:
-            after_qs = FrameObject.objects.filter(pk__in=created_frame_ids)
-            frame_snapshot = SnapshotBuilder.build(
-                before_qs_map={},
-                after_qs_map={"FrameObject": after_qs},
-            )
+            frame_snapshot = cls._build_created_frame_snapshot(created_frame_ids)
             before_state = {
                 "ObjectTrack": {
                     "created": [],
@@ -609,7 +637,7 @@ class TrajectoryInterpolationService:
                 }
             }
             after_state = {
-                "FrameObject": frame_snapshot["FrameObject"],
+                "FrameObject": frame_snapshot,
                 "ObjectTrack": {
                     "created": [],
                     "deleted": [],
@@ -618,12 +646,13 @@ class TrajectoryInterpolationService:
             }
             SnapshotLogger.log(
                 project_id=project_id,
-                operation="interpolate",
+                operation="interpolate_all",
                 before_state=before_state,
                 after_state=after_state,
                 objects_data={
                     "mode": "all_trajectories",
-                    "object_ids": sorted(modified_object_ids),
+                    "object_ids": modified_object_ids,
+                    "objects": modified_objects,
                     "total_trajectories_found": total_trajectories_found,
                     "total_trajectories_modified": len(modified_object_ids),
                     "total_gaps_filled": total_gaps_filled,
