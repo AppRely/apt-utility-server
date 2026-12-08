@@ -504,7 +504,7 @@ class UndoRedoService:
                 UndoRedoService._undo_overlap(snapshot)
             elif op == "swap":
                 UndoRedoService._undo_swap(snapshot)
-            elif activity.operation == "interpolate":
+            elif op in ("interpolate", "interpolate_all"):
                 UndoRedoService._undo_interpolate(snapshot)
             else:
                 UndoRedoService._apply_snapshot(snapshot.before_state)
@@ -555,7 +555,7 @@ class UndoRedoService:
                 UndoRedoService._redo_overlap(snapshot)
             elif op == "swap":
                 UndoRedoService._redo_swap(snapshot)
-            elif activity.operation == "interpolate":
+            elif op in ("interpolate", "interpolate_all"):
                 UndoRedoService._redo_interpolate(snapshot)
             else:
                 UndoRedoService._apply_snapshot(snapshot.after_state)
