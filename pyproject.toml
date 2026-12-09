@@ -2,3 +2,23 @@
 line-length = 130
 target-version = ['py38']
 skip-string-normalization = true
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "src.config.test"
+python_files = ["test_*.py", "tests.py"]
+testpaths = ["src"]
+
+[tool.coverage.run]
+source = ["src"]
+omit = [
+    "*/migrations/*",
+    "*/tests/*",
+    "*/test/*",
+    # Vendored upstream Janelia/APT MATLAB interoperability module (unmodified upstream)
+    "src/video/TrkFile.py",
+    "src/video/external/*",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
