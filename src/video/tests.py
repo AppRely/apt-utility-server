@@ -27,11 +27,12 @@ class TestTrajectoryAnalysisAPIs(APITestCase):
         self.assertEqual(data["objects"][0]["total_missing_frames"], 2)
 
     def test_next_link_boundaries_and_zero_object_id(self):
-        self.add(0, 0, [0, 0]); self.add(5, 2, [100, 0]); self.add(4, 3, [101, 0])
+        self.add(0, 0, [0, 0]); self.add(5, 2, [100, 0]); self.add(6, 2, [100, 1]); self.add(4, 3, [101, 0])
         response = self.client.get(f"/api/v1/videos/{self.project.pk}/next-link-candidates/?object_id=0&max_distance=100")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         candidates = response.data["data"]["candidates"]
         self.assertEqual([item["object_id"] for item in candidates], [3, 2])
+        self.assertEqual(len([item for item in candidates if item["object_id"] == 2]), 1)
 
     def test_next_link_empty_result_and_invalid_object(self):
         self.add(0, 0, [0, 0])
