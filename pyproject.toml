@@ -14,9 +14,17 @@ omit = [
     "*/migrations/*",
     "*/tests/*",
     "*/test/*",
-    # Vendored upstream Janelia/APT MATLAB interoperability module (unmodified upstream)
+    # Vendored upstream Janelia/APT MATLAB interoperability module & unused desktop-MATLAB helpers
     "src/video/TrkFile.py",
+    "src/video/FlyMovieFormat.py",
+    "src/video/movies.py",
+    "src/video/params.py",
     "src/video/external/*",
+    # Environment-specific Django settings & WSGI entrypoints (not loaded under test settings)
+    "src/config/local.py",
+    "src/config/production.py",
+    "src/config/stage.py",
+    "src/wsgi.py",
 ]
 
 [tool.coverage.report]
