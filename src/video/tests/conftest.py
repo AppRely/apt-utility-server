@@ -6,16 +6,6 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from django.test import override_settings
-
-
-@pytest.fixture
-def tmp_media_root(tmp_path):
-    """Isolate Django MEDIA_ROOT to a per-test temporary directory."""
-    media_dir = tmp_path / "media"
-    media_dir.mkdir(parents=True, exist_ok=True)
-    with override_settings(MEDIA_ROOT=str(media_dir)):
-        yield media_dir
 
 
 @pytest.fixture
