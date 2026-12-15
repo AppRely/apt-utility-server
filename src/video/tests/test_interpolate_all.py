@@ -2,8 +2,8 @@ from django.test import override_settings
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import ActivityLog, FrameObject, ObjectTrack, OperationSnapshot, Project, VideoFrame
-from .services.undo_redo_service import UndoRedoService
+from src.video.models import ActivityLog, FrameObject, ObjectTrack, OperationSnapshot, Project, VideoFrame
+from src.video.services.undo_redo_service import UndoRedoService
 
 
 class TestInterpolateAllTrajectoriesAPI(APITestCase):

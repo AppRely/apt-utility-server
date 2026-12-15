@@ -28,9 +28,10 @@ src/*.log.*
 *.log
 
 
-# Ignore Django migrations except __init__.py
+# Ignore Django migrations except __init__.py and files initial migration
 */migrations/*
 !*/migrations/__init__.py
+!src/files/migrations/0001_initial.py
 
 
 celerybeat.pid
@@ -40,5 +41,10 @@ static
 media/track_folder/
 media/video_folder/
 media/trk_exports
+
+# Test & coverage artifacts
+.coverage
+htmlcov/
+.pytest_cache/
 launcher-logs/
 apt-utility-launcher/logs/
