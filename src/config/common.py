@@ -22,6 +22,23 @@ SITE_URL = os.getenv("SITE_URL", "http://localhost:8000")
 VIDEO_OPERATION_BATCH_SIZE = os.getenv("VIDEO_OPERATION_BATCH_SIZE", "500")
 
 
+def _env_bool(name, default=False):
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "t", "yes", "y", "on"}
+
+
+AI_ENABLED = _env_bool("AI_ENABLED")
+AI_DATA_AGENT_ENABLED = _env_bool("AI_DATA_AGENT_ENABLED")
+AI_CODE_AGENT_ENABLED = _env_bool("AI_CODE_AGENT_ENABLED")
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-4-5")
+AI_MAX_TOKENS = int(os.getenv("AI_MAX_TOKENS", "2048"))
+AI_ROUTER_MAX_TOKENS = int(os.getenv("AI_ROUTER_MAX_TOKENS", "120"))
+AI_CLAUDE_TIMEOUT = float(os.getenv("AI_CLAUDE_TIMEOUT", "60"))
+
+
 INSTALLED_APPS = (
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -61,6 +78,7 @@ INSTALLED_APPS = (
     "src.files",
     "src.common",
     "src.video",
+    "src.ai_assistant",
     # Third party optional apps
     # app must be placed somewhere after all the apps that are going to be generating activities
     # 'actstream',                  # activity stream

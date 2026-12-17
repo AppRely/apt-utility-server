@@ -1,0 +1,114 @@
+import json
+import logging
+from pathlib import Path
+
+import anthropic
+from django.conf import settings
+
+from src.ai_assistant.claude.client import ClaudeClient
+from src.ai_assistant.claude.token_tracking import get_usage
+from src.ai_assistant.tools.data_registry import DATA_TOOLS, MAX_DATA_TOOL_CALLS, execute_data_tool
+
+logger = logging.getLogger(__name__)
+INSTRUCTIONS_PATH = Path(__file__).with_name("instructions") / "data_agent.md"
+DATA_AGENT_INSTRUCTIONS = INSTRUCTIONS_PATH.read_text(encoding="utf-8")
+
+
+class DataAgent:
+    """Run bounded, read-only Claude tool calls against Django DATA adapters."""
+
+    def __init__(self, claude_client=None, tool_executor=execute_data_tool):
+        self.claude_client = claude_client or ClaudeClient()
+        self.tool_executor = tool_executor
+
+    @staticmethod
+    def _text(response):
+        content = getattr(response, "content", None) or []
+        return "\n".join(
+            block.text for block in content if getattr(block, "type", None) == "text" and getattr(block, "text", None)
+        ).strip()
+
+    @staticmethod
+    def _tool_blocks(response):
+        return [
+            block for block in (getattr(response, "content", None) or []) if getattr(block, "type", None) == "tool_use"
+        ]
+
+    def respond(self, message, *, project_id=None):
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("message must not be empty")
+
+        context = message.strip()
+        if project_id is not None:
+            context = f"Supplied project context: project_id={project_id}\n\nUser request:\n{context}"
+        messages = [{"role": "user", "content": context}]
+        tool_calls = 0
+        executed_tools = []
+
+        for _iteration in range(MAX_DATA_TOOL_CALLS + 1):
+            response = self.claude_client.send_message(
+                messages=messages,
+                system_prompt=DATA_AGENT_INSTRUCTIONS,
+                max_tokens=settings.AI_MAX_TOKENS,
+                purpose="DATA",
+                tools=DATA_TOOLS,
+            )
+            tool_blocks = self._tool_blocks(response)
+            if not tool_blocks:
+                text = self._text(response)
+                if not text:
+                    raise RuntimeError("Claude returned an empty DATA response.")
+                return {
+                    "agent": "DATA",
+                    "text": text,
+                    "tool_calls": executed_tools,
+                    "usage": get_usage(),
+                }
+
+            messages.append({"role": "assistant", "content": response.content})
+            tool_results = []
+            for block in tool_blocks:
+                logger.info("DATA tool execution started | tool=%s", block.name)
+                result = self.tool_executor(
+                    block.name,
+                    block.input,
+                    call_count=tool_calls,
+                )
+                tool_calls += 1
+                executed_tools.append({"name": block.name, "success": result.get("success", False)})
+                logger.info(
+                    "DATA tool execution completed | tool=%s | success=%s",
+                    block.name,
+                    result.get("success", False),
+                )
+                tool_results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": block.id,
+                        "content": json.dumps(result, default=str),
+                        "is_error": not result.get("success", False),
+                    }
+                )
+            messages.append({"role": "user", "content": tool_results})
+
+        raise RuntimeError("DATA tool-call limit reached before Claude returned a final response.")
+
+    def safe_respond(self, message, *, project_id=None):
+        try:
+            return self.respond(message, project_id=project_id)
+        except anthropic.APIError:
+            logger.exception("DATA Claude request failed")
+            return {
+                "agent": "DATA",
+                "text": "The DATA request could not be completed.",
+                "tool_calls": [],
+                "usage": get_usage(),
+            }
+        except Exception:
+            logger.exception("DATA Agent request failed")
+            return {
+                "agent": "DATA",
+                "text": "The DATA request could not be completed safely.",
+                "tool_calls": [],
+                "usage": get_usage(),
+            }
