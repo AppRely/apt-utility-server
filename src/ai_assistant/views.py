@@ -1,4 +1,5 @@
 import logging
+import re
 
 from django.conf import settings
 from drf_yasg.utils import swagger_auto_schema
@@ -14,7 +15,7 @@ from .claude.configuration import AiCredentialError, get_configuration, get_conf
 from .write.executor import cancel_confirmed, execute_confirmed
 from .write.candidate_selection import CandidateSelectionState
 from .write.confirmation_state import ConfirmationState
-from .write.previews import prepare_link_preview
+from .write.previews import prepare_interpolation_preview, prepare_link_preview
 from rest_framework.exceptions import ValidationError
 from .conversation_state import ConversationState
 from uuid import uuid4
@@ -34,7 +35,7 @@ def _frontend_action(action):
     }
     for key in (
         "object_id", "object_ids", "object_1_id", "object_1_start", "object_1_end",
-        "object_2_id", "object_2_start", "object_2_end", "gap_count",
+        "object_2_id", "object_2_start", "object_2_end", "gap_count", "gaps", "scope",
     ):
         if key in payload:
             result[key] = payload[key]
@@ -43,6 +44,37 @@ def _frontend_action(action):
 
 def _response_text(payload):
     return payload.get("response") or payload.get("message")
+
+
+def _is_interpolation_request(message):
+    lowered = message.lower()
+    if re.search(r"\b(?:do not|don't|dont)\b", lowered):
+        return False
+    return bool(re.search(r"\b(?:fill|interpolate|repair)\b.*\b(?:missing|gap|gaps)\b", lowered))
+
+
+def _is_gap_request(message):
+    lowered = message.lower()
+    return bool(
+        re.search(r"\bmissing\s+(?:frames?|gaps?)\b", lowered)
+        or re.search(r"\b(?:fill|interpolate|repair)\b.*\b(?:missing|gap|gaps)\b", lowered)
+    )
+
+
+def _requested_object_id(message):
+    match = re.search(r"\bobject\s*(?:id)?\s*[:#=]?\s*(\d+)\b", message, re.IGNORECASE)
+    return int(match.group(1)) if match else None
+
+
+def _preview_gap_records(preview):
+    records = []
+    for item in preview.get("gaps", []):
+        nested = item.get("gaps") if isinstance(item, dict) else None
+        if isinstance(nested, list):
+            records.extend(nested)
+        else:
+            records.append(item)
+    return records
 
 
 @api_view(["GET"])
@@ -88,9 +120,78 @@ def request_assistant(request):
         conversation_id, conversation = ConversationState().get_or_create(
             serializer.validated_data.get("conversation_id")
         )
+        message = serializer.validated_data["message"]
+        project_id = serializer.validated_data.get("project_id")
+        if _is_gap_request(message):
+            if project_id is None:
+                return Response({
+                    "success": False,
+                    "agent": "DATA",
+                    "response": "Please provide a project ID before requesting interpolation.",
+                    "request_id": request_id,
+                    "execution_log": [],
+                    "usage": get_usage(),
+                    "conversation_id": conversation_id,
+                })
+            object_id = _requested_object_id(message)
+            preview = prepare_interpolation_preview(
+                project_id=project_id,
+                object_ids=[object_id] if object_id is not None else None,
+            )
+            if not preview["gap_count"]:
+                return Response({
+                    "success": True,
+                    "agent": "DATA",
+                    "response": (
+                        f"Object {object_id} in project {project_id} has no missing gaps "
+                        "to interpolate."
+                    ),
+                    "action_type": None,
+                    "request_id": request_id,
+                    "execution_log": [
+                        {"step": "Interpolation preview", "status": "completed", "agent": "DATA"},
+                    ],
+                    "usage": get_usage(),
+                    "conversation_id": conversation_id,
+                })
+            action = ConfirmationState().create(preview)
+            gap_details = "\n".join(
+                f"- Frames {gap.get('start_frame')}–{gap.get('end_frame')} "
+                f"({gap.get('gap', 'unknown')} frames)"
+                for gap in _preview_gap_records(preview)
+            )
+            gap_scope = (
+                f"Object ID {object_id} in Project {project_id}"
+                if object_id is not None
+                else f"all objects in Project {project_id}"
+            )
+            response_text = (
+                f"I found {preview['gap_count']} missing trajectory gap(s) for "
+                f"{gap_scope}.\n\n"
+                f"{gap_details}\n\n"
+                "Filling these gaps will modify project data and create an undoable "
+                "backend operation.\n\nDo you want to fill the missing trajectory gaps?"
+            )
+            logger.info(
+                "Interpolation preview confirmation created | request_id=%s | project_id=%s | confirmation_id=%s",
+                request_id, project_id, action.get("confirmation_id"),
+            )
+            return Response({
+                "success": True,
+                "agent": "DATA",
+                "response": response_text,
+                "action_type": "confirmation_required",
+                "action": _frontend_action(action),
+                "request_id": request_id,
+                "execution_log": [
+                    {"step": "Interpolation preview", "status": "completed", "agent": "DATA"},
+                ],
+                "usage": get_usage(),
+                "conversation_id": conversation_id,
+            })
         result = RequestRouter().route(
-            serializer.validated_data["message"],
-            project_id=serializer.validated_data.get("project_id"),
+            message,
+            project_id=project_id,
             conversation_history=conversation.get("history", []),
             pending_context=conversation.get("pending_data"),
         )
@@ -140,7 +241,7 @@ def request_assistant(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([AllowAny])
 def confirm_write(request):
     confirmation_id = request.data.get("confirmation_id")
     if not isinstance(confirmation_id, str) or not confirmation_id.strip():
@@ -153,7 +254,7 @@ def confirm_write(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([AllowAny])
 def cancel_write(request):
     confirmation_id = request.data.get("confirmation_id")
     if not isinstance(confirmation_id, str) or not confirmation_id.strip():

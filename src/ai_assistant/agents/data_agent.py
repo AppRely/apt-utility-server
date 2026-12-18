@@ -9,6 +9,8 @@ from src.ai_assistant.claude.client import ClaudeClient
 from src.ai_assistant.claude.token_tracking import get_usage
 from src.ai_assistant.tools.data_registry import DATA_TOOLS, MAX_DATA_TOOL_CALLS, execute_data_tool
 from src.ai_assistant.write.candidate_selection import CandidateSelectionState
+from src.ai_assistant.write.confirmation_state import ConfirmationState
+from src.ai_assistant.write.previews import prepare_interpolation_preview
 
 logger = logging.getLogger(__name__)
 INSTRUCTIONS_PATH = Path(__file__).with_name("instructions") / "data_agent.md"
@@ -95,6 +97,30 @@ class DataAgent:
                     }
                 )
                 tool_data = result.get("data", result)
+                if block.name == "find_trajectory_gaps" and result.get("success") and tool_data.get("gaps"):
+                    preview = prepare_interpolation_preview(
+                        project_id=tool_data.get("project_id", block.input.get("project_id")),
+                        object_ids=[tool_data.get("object_id", block.input.get("object_id"))],
+                    )
+                    action = ConfirmationState().create(preview)
+                    gap_details = "\n".join(
+                        f"- Frames {gap.get('start_frame')}–{gap.get('end_frame')} "
+                        f"({gap.get('gap', 'unknown')} frames)"
+                        for gap in preview.get("gaps", [])
+                    )
+                    return {
+                        "agent": "DATA",
+                        "text": (
+                            f"I found {preview['gap_count']} missing trajectory gap(s) for "
+                            f"Object ID {tool_data.get('object_id', block.input.get('object_id'))} "
+                            f"in Project {preview['project_id']}.\n\n{gap_details}\n\n"
+                            "Filling these gaps will modify project data and create an undoable "
+                            "backend operation.\n\nDo you want to fill the missing trajectory gaps?"
+                        ),
+                        "tool_calls": executed_tools,
+                        "action": action,
+                        "usage": get_usage(),
+                    }
                 if block.name == "get_next_link_candidates" and result.get("success"):
                     candidates = tool_data.get("candidates", [])
                     if len(candidates) > 1:

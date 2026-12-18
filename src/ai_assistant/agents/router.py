@@ -118,6 +118,7 @@ class RequestRouter:
                 "usage": result.get("usage"),
                 "tool_calls": result.get("tool_calls", []),
                 "candidate_selection": result.get("candidate_selection"),
+                "action": result.get("action"),
             }
         if category == "CODE":
             if settings.AI_CODE_AGENT_ENABLED:
