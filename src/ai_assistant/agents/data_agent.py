@@ -8,6 +8,7 @@ from django.conf import settings
 from src.ai_assistant.claude.client import ClaudeClient
 from src.ai_assistant.claude.token_tracking import get_usage
 from src.ai_assistant.tools.data_registry import DATA_TOOLS, MAX_DATA_TOOL_CALLS, execute_data_tool
+from src.ai_assistant.write.candidate_selection import CandidateSelectionState
 
 logger = logging.getLogger(__name__)
 INSTRUCTIONS_PATH = Path(__file__).with_name("instructions") / "data_agent.md"
@@ -34,14 +35,18 @@ class DataAgent:
             block for block in (getattr(response, "content", None) or []) if getattr(block, "type", None) == "tool_use"
         ]
 
-    def respond(self, message, *, project_id=None):
+    def respond(self, message, *, project_id=None, conversation_history=None, pending_context=None):
         if not isinstance(message, str) or not message.strip():
             raise ValueError("message must not be empty")
 
         context = message.strip()
+        if pending_context:
+            logger.info("Pending DATA context merged | has_context=true")
+            context = f"Pending conversation context: {json.dumps(pending_context, default=str)}\n\n{context}"
         if project_id is not None:
             context = f"Supplied project context: project_id={project_id}\n\nUser request:\n{context}"
-        messages = [{"role": "user", "content": context}]
+        messages = list(conversation_history or [])
+        messages.append({"role": "user", "content": context})
         tool_calls = 0
         executed_tools = []
 
@@ -89,13 +94,37 @@ class DataAgent:
                         "is_error": not result.get("success", False),
                     }
                 )
+                tool_data = result.get("data", result)
+                if block.name == "get_next_link_candidates" and result.get("success"):
+                    candidates = tool_data.get("candidates", [])
+                    if len(candidates) > 1:
+                        selection = CandidateSelectionState().create(
+                            {
+                                "project_id": tool_data.get("project_id"),
+                                "source_object_id": tool_data.get("source_object_id"),
+                                "source_end_frame": tool_data.get("source_end_frame"),
+                                "candidates": candidates,
+                            }
+                        )
+                        return {
+                            "agent": "DATA",
+                            "text": "Multiple next-link candidates found; selection required.",
+                            "tool_calls": executed_tools,
+                            "candidate_selection": selection,
+                            "usage": get_usage(),
+                        }
             messages.append({"role": "user", "content": tool_results})
 
         raise RuntimeError("DATA tool-call limit reached before Claude returned a final response.")
 
-    def safe_respond(self, message, *, project_id=None):
+    def safe_respond(self, message, *, project_id=None, conversation_history=None, pending_context=None):
         try:
-            return self.respond(message, project_id=project_id)
+            return self.respond(
+                message,
+                project_id=project_id,
+                conversation_history=conversation_history,
+                pending_context=pending_context,
+            )
         except anthropic.APIError:
             logger.exception("DATA Claude request failed")
             return {

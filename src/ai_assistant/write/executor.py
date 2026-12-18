@@ -148,6 +148,7 @@ def _verify_interpolation(payload, result):
 def execute_confirmed(confirmation_id, *, state=None):
     state = state or ConfirmationState()
     started = time.monotonic()
+    logger.info("Confirmed write execution started | confirmation_id=%s", confirmation_id)
     try:
         action = state.claim(confirmation_id)
     except ConfirmationStateError:
@@ -227,10 +228,12 @@ def execute_confirmed(confirmation_id, *, state=None):
             if actual != requested:
                 raise WriteExecutionError("Selected objects are no longer active in this project.")
         if operation in {"link", "overlap", "bulk_link"}:
+            logger.info("Link execution started | confirmation_id=%s | operation=%s", confirmation_id, operation)
             result = LinkObjectService.execute(**payload)
             mutation_started = True
             verification = _verify_link(payload, result)
         else:
+            logger.info("Interpolation execution started | confirmation_id=%s", confirmation_id)
             result = TrajectoryInterpolationService.interpolate_all(
                 project_id=payload["project_id"],
                 object_ids=payload.get("object_ids"),

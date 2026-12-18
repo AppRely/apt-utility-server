@@ -1,3 +1,5 @@
+import logging
+
 from rest_framework.exceptions import ValidationError
 
 from src.ai_assistant.context.project_context import validate_project_context
@@ -9,9 +11,12 @@ from src.video.serializers import (
 from src.video.services.project_trajectory_gap_service import ProjectTrajectoryGapService
 from src.video.services.trajectory_gap_service import TrajectoryGapService
 
+logger = logging.getLogger(__name__)
+
 
 def prepare_link_preview(*, project_id, payload):
     """Validate a link request and return a mutation-free confirmation preview."""
+    logger.info("Link preview started | project_id=%s", project_id)
     context = validate_project_context(project_id)
     if not isinstance(payload, dict):
         raise ValidationError({"payload": "Link payload must be an object."})
@@ -71,6 +76,7 @@ def _active_bounds(project_id, object_id):
 
 def prepare_interpolation_preview(*, project_id, object_ids=None):
     """Return a read-only gap summary for a future interpolation operation."""
+    logger.info("Interpolation preview started | project_id=%s | selected=%s", project_id, bool(object_ids))
     context = validate_project_context(project_id)
     payload = {} if object_ids is None else {"object_ids": object_ids}
     serializer = InterpolateAllTrajectoriesSerializer(

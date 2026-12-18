@@ -40,7 +40,7 @@ class ChatAgent:
             raise RuntimeError("Claude returned an empty CHAT response.")
         return text
 
-    def respond(self, message, *, project_id=None):
+    def respond(self, message, *, project_id=None, conversation_history=None):
         if not isinstance(message, str) or not message.strip():
             raise ValueError("message must not be empty")
 
@@ -51,8 +51,10 @@ class ChatAgent:
         if not settings.AI_ENABLED:
             raise RuntimeError("AI Assistant is disabled.")
 
+        messages = list(conversation_history or [])
+        messages.append({"role": "user", "content": message.strip()})
         response = self.claude_client.send_message(
-            messages=[{"role": "user", "content": message.strip()}],
+            messages=messages,
             system_prompt=(
                 "You are the APT AI Assistant. Answer conversational and conceptual "
                 "questions clearly and briefly. Do not inspect files, retrieve project "

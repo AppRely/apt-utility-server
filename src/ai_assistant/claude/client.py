@@ -4,7 +4,7 @@ import anthropic
 from django.conf import settings
 
 from .configuration import AiCredentialError, get_configured_key_and_model
-from .token_tracking import record_usage
+from .token_tracking import get_usage, record_usage
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,10 @@ class ClaudeClient:
             }
             if tools:
                 request["tools"] = tools
+            logger.info(
+                "Claude request started | purpose=%s | model=%s | tool_count=%s",
+                purpose, request_model, len(tools or []),
+            )
             response = self._get_client().messages.create(**request)
         except anthropic.APIError as error:
             logger.error(
@@ -74,5 +78,5 @@ class ClaudeClient:
             raise
 
         record_usage(response)
-        logger.info("Claude request completed | purpose=%s", purpose)
+        logger.info("Claude request completed | purpose=%s | usage=%s", purpose, get_usage())
         return response
