@@ -3,6 +3,7 @@ import logging
 import anthropic
 from django.conf import settings
 
+from .configuration import AiCredentialError, get_configured_key_and_model
 from .token_tracking import record_usage
 
 logger = logging.getLogger(__name__)
@@ -13,19 +14,35 @@ class ClaudeClient:
 
     def __init__(self, client=None, api_key=None, model=None, timeout=None):
         self._client = client
-        self._api_key = settings.ANTHROPIC_API_KEY if api_key is None else api_key
-        self.model = model or settings.CLAUDE_MODEL
+        self._managed_client = client is None
+        self._api_key = api_key
+        self.model = model if model is not None else (settings.CLAUDE_MODEL if client is not None else None)
         self.timeout = settings.AI_CLAUDE_TIMEOUT if timeout is None else timeout
 
     def _get_client(self):
-        if self._client is None:
-            if not self._api_key:
-                raise RuntimeError("ANTHROPIC_API_KEY is not configured.")
+        if not self._managed_client:
+            return self._client
+        self._resolve_configuration()
+        if self._client is None or self._api_key != self._resolved_api_key:
+            self._api_key = self._resolved_api_key
+            self.model = self._resolved_model
             self._client = anthropic.Anthropic(
                 api_key=self._api_key,
                 timeout=self.timeout,
             )
         return self._client
+
+    def _resolve_configuration(self):
+        try:
+            configured_key, configured_model = get_configured_key_and_model()
+        except AiCredentialError as error:
+            raise RuntimeError("Configured AI credential is unavailable.") from error
+        api_key = configured_key or settings.ANTHROPIC_API_KEY
+        model = configured_model or settings.CLAUDE_MODEL
+        if not api_key:
+            raise RuntimeError("ANTHROPIC_API_KEY is not configured.")
+        self._resolved_api_key = api_key
+        self._resolved_model = model
 
     def send_message(self, *, messages, system_prompt, max_tokens=None, purpose="CHAT", tools=None):
         if not messages:
@@ -34,8 +51,13 @@ class ClaudeClient:
             raise ValueError("system_prompt must not be empty")
 
         try:
+            if self._managed_client:
+                self._resolve_configuration()
+                request_model = self._resolved_model
+            else:
+                request_model = self.model
             request = {
-                "model": self.model,
+                "model": request_model,
                 "max_tokens": max_tokens or settings.AI_MAX_TOKENS,
                 "system": system_prompt,
                 "messages": messages,
@@ -43,8 +65,12 @@ class ClaudeClient:
             if tools:
                 request["tools"] = tools
             response = self._get_client().messages.create(**request)
-        except anthropic.APIError:
-            logger.exception("Claude request failed | purpose=%s", purpose)
+        except anthropic.APIError as error:
+            logger.error(
+                "Claude request failed | purpose=%s | error_type=%s",
+                purpose,
+                type(error).__name__,
+            )
             raise
 
         record_usage(response)

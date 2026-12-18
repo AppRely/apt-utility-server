@@ -33,3 +33,18 @@ class WriteExecution(models.Model):
             models.Index(fields=["project_id", "status"]),
             models.Index(fields=["created_at"]),
         ]
+
+
+class AiProviderConfiguration(models.Model):
+    """The single active Anthropic configuration for this deployment."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    provider = models.CharField(max_length=32, default="anthropic")
+    encrypted_api_key = models.TextField()
+    model = models.CharField(max_length=128)
+    masked_key = models.CharField(max_length=32)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "ai_provider_configuration"
