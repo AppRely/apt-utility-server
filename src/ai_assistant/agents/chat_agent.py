@@ -4,6 +4,7 @@ from django.conf import settings
 
 from src.ai_assistant.claude.client import ClaudeClient
 from src.ai_assistant.claude.token_tracking import get_usage
+from src.ai_assistant.instructions import load_instruction
 
 
 class ChatAgent:
@@ -55,11 +56,7 @@ class ChatAgent:
         messages.append({"role": "user", "content": message.strip()})
         response = self.claude_client.send_message(
             messages=messages,
-            system_prompt=(
-                "You are the APT AI Assistant. Answer conversational and conceptual "
-                "questions clearly and briefly. Do not inspect files, retrieve project "
-                "data, or perform actions."
-            ),
+            system_prompt=load_instruction("chat.md"),
             max_tokens=settings.AI_MAX_TOKENS,
             purpose="CHAT",
         )

@@ -7,26 +7,13 @@ from src.ai_assistant.agents.data_agent import DataAgent
 from src.ai_assistant.agents.code_agent import CodeAgent
 from src.ai_assistant.claude.client import ClaudeClient
 from src.ai_assistant.context.project_context import validate_project_context
+from src.ai_assistant.instructions import load_instruction
 
 logger = logging.getLogger(__name__)
 
 VALID_CATEGORIES = {"CHAT", "DATA", "CODE", "BOTH", "CLARIFY"}
 
-ROUTER_SYSTEM_PROMPT = """
-You are the APT assistant request router.
-
-Return exactly one category word: CHAT, DATA, CODE, BOTH, or CLARIFY.
-
-CHAT is for greetings, explanations, conceptual questions, and general
-questions that do not require actual project data or source-code inspection.
-DATA is for actual project, object, trajectory, or frame data.
-CODE is for inspecting, creating, modifying, or debugging source code.
-BOTH is only for requests requiring both actual project data and code work.
-CLARIFY is only for genuinely ambiguous requests.
-
-Do not use CLARIFY merely because a recognizable DATA request is missing an
-identifier. Do not add explanations or punctuation.
-""".strip()
+ROUTER_SYSTEM_PROMPT = load_instruction("router.md")
 
 
 class RequestRouter:
@@ -54,7 +41,10 @@ class RequestRouter:
         text = " ".join(
             block.text for block in content if getattr(block, "type", None) == "text" and getattr(block, "text", None)
         ).strip()
-        category = text.upper().split()[0] if text else "CLARIFY"
+        normalized = text.upper()
+        if normalized.startswith("CHAT:"):
+            return "CHAT"
+        category = normalized.split()[0] if normalized else "CLARIFY"
         if category not in VALID_CATEGORIES:
             logger.warning("Unexpected router response: %s", text)
             return "CLARIFY"

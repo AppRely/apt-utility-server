@@ -7,9 +7,10 @@ from django.conf import settings
 from src.ai_assistant.claude.client import ClaudeClient
 from src.ai_assistant.claude.token_tracking import get_usage
 from src.ai_assistant.tools.code_tools import CODE_TOOLS, execute_code_tool
+from src.ai_assistant.instructions import load_instruction
 
 logger = logging.getLogger(__name__)
-CODE_AGENT_INSTRUCTIONS = """You are the APT CODE Agent. Inspect only the provided frontend/backend projects. Never access environment files, secrets, blocked directories, or paths outside the project roots. Use read-only tools to understand the task, then use create_file or update_file only for AI-generated feature files. Never execute shell commands, SQL, or arbitrary code. Keep tool calls bounded and report only completed work."""
+CODE_AGENT_INSTRUCTIONS = load_instruction("code_agent.md")
 MAX_TOOL_CALLS = 20
 
 

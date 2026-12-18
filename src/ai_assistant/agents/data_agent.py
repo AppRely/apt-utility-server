@@ -1,6 +1,5 @@
 import json
 import logging
-from pathlib import Path
 
 import anthropic
 from django.conf import settings
@@ -11,10 +10,12 @@ from src.ai_assistant.tools.data_registry import DATA_TOOLS, MAX_DATA_TOOL_CALLS
 from src.ai_assistant.write.candidate_selection import CandidateSelectionState
 from src.ai_assistant.write.confirmation_state import ConfirmationState
 from src.ai_assistant.write.previews import prepare_interpolation_preview
+from src.ai_assistant.write.previews import _active_bounds, prepare_link_preview
+from src.ai_assistant.instructions import load_instruction
+from src.ai_assistant.write.response_formats import format_interpolation_preview
 
 logger = logging.getLogger(__name__)
-INSTRUCTIONS_PATH = Path(__file__).with_name("instructions") / "data_agent.md"
-DATA_AGENT_INSTRUCTIONS = INSTRUCTIONS_PATH.read_text(encoding="utf-8")
+DATA_AGENT_INSTRUCTIONS = load_instruction("data_agent.md")
 
 
 class DataAgent:
@@ -103,26 +104,52 @@ class DataAgent:
                         object_ids=[tool_data.get("object_id", block.input.get("object_id"))],
                     )
                     action = ConfirmationState().create(preview)
-                    gap_details = "\n".join(
-                        f"- Frames {gap.get('start_frame')}–{gap.get('end_frame')} "
-                        f"({gap.get('gap', 'unknown')} frames)"
-                        for gap in preview.get("gaps", [])
+                    preview["scope"] = (
+                        f"Object ID {tool_data.get('object_id', block.input.get('object_id'))} "
+                        f"in Project {preview['project_id']}"
                     )
                     return {
                         "agent": "DATA",
-                        "text": (
-                            f"I found {preview['gap_count']} missing trajectory gap(s) for "
-                            f"Object ID {tool_data.get('object_id', block.input.get('object_id'))} "
-                            f"in Project {preview['project_id']}.\n\n{gap_details}\n\n"
-                            "Filling these gaps will modify project data and create an undoable "
-                            "backend operation.\n\nDo you want to fill the missing trajectory gaps?"
-                        ),
+                        "text": format_interpolation_preview(preview),
                         "tool_calls": executed_tools,
                         "action": action,
                         "usage": get_usage(),
                     }
                 if block.name == "get_next_link_candidates" and result.get("success"):
                     candidates = tool_data.get("candidates", [])
+                    if len(candidates) == 1:
+                        candidate_id = candidates[0].get("object_id")
+                        project_id = tool_data.get("project_id", block.input.get("project_id"))
+                        source_id = tool_data.get("source_object_id", block.input.get("object_id"))
+                        source_start, source_end = _active_bounds(project_id, source_id)
+                        candidate_start, candidate_end = _active_bounds(project_id, candidate_id)
+                        preview = prepare_link_preview(
+                            project_id=project_id,
+                            payload={
+                                "operation": "link",
+                                "object_1_id": source_id,
+                                "object_1_start": source_start,
+                                "object_1_end": source_end,
+                                "object_2_id": candidate_id,
+                                "object_2_start": candidate_start,
+                                "object_2_end": candidate_end,
+                            },
+                        )
+                        action = ConfirmationState().create(preview)
+                        return {
+                            "agent": "DATA",
+                            "text": (
+                                f"Object {candidate_id} is the only next-link candidate for "
+                                f"Object {source_id} in Project {project_id}.\n\n"
+                                f"- Candidate start frame: {candidates[0].get('start_frame')}\n"
+                                f"- Coordinate distance: {candidates[0].get('coordinate_distance', candidates[0].get('distance'))}\n\n"
+                                "Linking these trajectories will modify project data and "
+                                "create an undoable backend operation. Do you want to continue?"
+                            ),
+                            "tool_calls": executed_tools,
+                            "action": action,
+                            "usage": get_usage(),
+                        }
                     if len(candidates) > 1:
                         selection = CandidateSelectionState().create(
                             {

@@ -3,7 +3,9 @@ import logging
 from rest_framework.exceptions import ValidationError
 
 from src.ai_assistant.context.project_context import validate_project_context
-from src.video.models import ObjectTrack
+from django.db.models import Max, Min
+
+from src.video.models import FrameObject
 from src.video.serializers import (
     InterpolateAllTrajectoriesSerializer,
     LinkObjectSerializer,
@@ -64,14 +66,17 @@ def prepare_link_preview(*, project_id, payload):
 
 
 def _active_bounds(project_id, object_id):
-    track = ObjectTrack.objects.filter(
-        project_id_id=project_id,
+    bounds = FrameObject.objects.filter(
+        frame__project_id_id=project_id,
         object_id=object_id,
-        object_status=1,
-    ).first()
-    if track is None:
+        is_active=True,
+    ).aggregate(
+        start_frame=Min("frame__frame_no"),
+        end_frame=Max("frame__frame_no"),
+    )
+    if bounds["start_frame"] is None or bounds["end_frame"] is None:
         raise ValidationError({"object_id": "Active object does not exist in this project."})
-    return track.start_frame, track.end_frame
+    return bounds["start_frame"], bounds["end_frame"]
 
 
 def prepare_interpolation_preview(*, project_id, object_ids=None):
