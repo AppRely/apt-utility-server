@@ -39,7 +39,8 @@ class DataServiceAdapterTests(SimpleTestCase):
         self.assertTrue(result["truncated"])
         self.assertEqual(len(result["trajectories"]), 2)
 
-    def test_frame_range_cannot_exceed_900(self):
+    @patch("src.ai_assistant.tools.data_service_adapters.validate_project_context")
+    def test_frame_range_cannot_exceed_900(self, context):
         with self.assertRaises(ValidationError):
             adapters.get_frame_objects(project_id=7, start_frame=0, end_frame=900)
 

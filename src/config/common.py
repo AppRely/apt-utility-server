@@ -37,6 +37,8 @@ CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-4-5")
 AI_MAX_TOKENS = int(os.getenv("AI_MAX_TOKENS", "2048"))
 AI_ROUTER_MAX_TOKENS = int(os.getenv("AI_ROUTER_MAX_TOKENS", "120"))
 AI_CLAUDE_TIMEOUT = float(os.getenv("AI_CLAUDE_TIMEOUT", "60"))
+AI_CONFIRMATION_TTL = int(os.getenv("AI_CONFIRMATION_TTL", "300"))
+AI_EXECUTION_STATE_TTL = int(os.getenv("AI_EXECUTION_STATE_TTL", "86400"))
 
 
 INSTALLED_APPS = (

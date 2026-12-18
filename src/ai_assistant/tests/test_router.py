@@ -37,7 +37,7 @@ class RequestRouterTests(SimpleTestCase):
         result = RequestRouter(claude_client=claude, chat_agent=chat).route("Count objects")
 
         self.assertEqual(result["category"], "DATA")
-        self.assertIn("not enabled", result["response"])
+        self.assertIn("disabled", result["response"])
         chat.respond.assert_not_called()
 
     @override_settings(AI_ENABLED=True, AI_DATA_AGENT_ENABLED=True)

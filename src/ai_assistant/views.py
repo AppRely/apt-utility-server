@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from .agents.router import RequestRouter
 from .claude.token_tracking import get_usage, reset_usage, start_usage_tracking
 from .serializers import AiRequestSerializer
+from .write.executor import cancel_confirmed, execute_confirmed
 
 
 @api_view(["GET"])
@@ -58,3 +59,21 @@ def request_assistant(request):
         )
     finally:
         reset_usage(usage_token)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def confirm_write(request):
+    confirmation_id = request.data.get("confirmation_id")
+    if not isinstance(confirmation_id, str) or not confirmation_id.strip():
+        return Response({"success": False, "status": "INVALID", "message": "confirmation_id is required."}, status=400)
+    return Response(execute_confirmed(confirmation_id.strip()))
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def cancel_write(request):
+    confirmation_id = request.data.get("confirmation_id")
+    if not isinstance(confirmation_id, str) or not confirmation_id.strip():
+        return Response({"success": False, "status": "INVALID", "message": "confirmation_id is required."}, status=400)
+    return Response(cancel_confirmed(confirmation_id.strip()))

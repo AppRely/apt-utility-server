@@ -68,7 +68,7 @@ class AiRequestTests(APITestCase):
             response = self.client.post(self.url, {"message": "Count objects"}, format="json")
 
         self.assertEqual(response.data["agent"], "DATA")
-        self.assertIn("disabled", response.data["response"])
+        self.assertEqual(response.data["response"], "DATA Agent integration is disabled.")
 
     def test_request_requires_authentication(self):
         self.client.force_authenticate(user=None)
