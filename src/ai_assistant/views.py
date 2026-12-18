@@ -1,4 +1,5 @@
 from django.conf import settings
+from drf_yasg.utils import swagger_auto_schema
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -23,6 +24,7 @@ def status(request):
     )
 
 
+@swagger_auto_schema(method="post", request_body=AiRequestSerializer)
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def request_assistant(request):
