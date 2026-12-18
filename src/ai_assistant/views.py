@@ -1,6 +1,6 @@
 from django.conf import settings
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from .agents.router import RequestRouter
@@ -10,7 +10,7 @@ from .write.executor import cancel_confirmed, execute_confirmed
 
 
 @api_view(["GET"])
-@permission_classes([IsAuthenticated])
+@permission_classes([AllowAny])
 def status(request):
     return Response(
         {
@@ -24,7 +24,7 @@ def status(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([AllowAny])
 def request_assistant(request):
     serializer = AiRequestSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
