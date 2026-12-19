@@ -11,10 +11,9 @@ from rest_framework.response import Response
 from .agents.router import RequestRouter
 from .claude.configuration import (
     AiCredentialError,
-    get_configuration,
     get_configured_key_and_model,
-    invalidate_model_cache,
     list_models,
+    mask_key,
     remove_configuration,
     save_configuration,
     validate_key,
@@ -66,6 +65,8 @@ def _response_text(payload):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def status(request):
+    api_key, model = get_configured_key_and_model()
+    configured = bool(api_key and model)
     return Response(
         {
             "success": True,
@@ -73,6 +74,8 @@ def status(request):
             "enabled": settings.AI_ENABLED,
             "data_agent_enabled": settings.AI_DATA_AGENT_ENABLED,
             "code_agent_enabled": settings.AI_CODE_AGENT_ENABLED,
+            "configured": configured,
+            "model": model if configured else None,
         }
     )
 
@@ -284,11 +287,16 @@ def select_link_candidate(request):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def api_key_status(request):
-    configuration = get_configuration()
-    response = {"configured": bool(configuration), "provider": "anthropic"}
-    if configuration:
-        response.update({"masked_key": configuration.masked_key, "model": configuration.model})
-    return Response(response)
+    api_key, model = get_configured_key_and_model()
+    configured = bool(api_key)
+    return Response(
+        {
+            "configured": configured,
+            "provider": "anthropic",
+            "masked_key": mask_key(api_key) if configured else None,
+            "model": model if configured and model else None,
+        }
+    )
 
 
 @api_view(["POST", "DELETE"])
@@ -300,25 +308,21 @@ def configure_api_key(request):
     serializer = ApiKeyConfigurationSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     api_key = serializer.validated_data["api_key"]
-    model = serializer.validated_data.get("model") or settings.CLAUDE_MODEL
+    model = serializer.validated_data.get("model") or get_configured_key_and_model()[1]
     try:
         validate_key(api_key)
-        configuration = save_configuration(api_key, model)
-        invalidate_model_cache()
+        masked_key = save_configuration(api_key, model)
     except AiCredentialError:
-        return Response({"detail": "AI credential storage is unavailable."}, status=503)
+        return Response({"detail": "Anthropic API key validation failed."}, status=400)
     return Response(
-        {"success": True, "provider": "anthropic", "masked_key": configuration.masked_key, "model": configuration.model}
+        {"success": True, "provider": "anthropic", "masked_key": masked_key, "model": model},
     )
 
 
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def available_models(request):
-    try:
-        api_key, model = get_configured_key_and_model()
-    except AiCredentialError:
-        return Response({"detail": "Configured AI credential is unavailable."}, status=503)
+    api_key, model = get_configured_key_and_model()
     if not api_key:
         return Response({"models": [], "configured": False, "selected_model": None})
     try:

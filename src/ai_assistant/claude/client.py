@@ -34,13 +34,13 @@ class ClaudeClient:
 
     def _resolve_configuration(self):
         try:
-            configured_key, configured_model = get_configured_key_and_model()
+            api_key, model = get_configured_key_and_model()
         except AiCredentialError as error:
             raise RuntimeError("Configured AI credential is unavailable.") from error
-        api_key = configured_key or settings.ANTHROPIC_API_KEY
-        model = configured_model or settings.CLAUDE_MODEL
         if not api_key:
             raise RuntimeError("ANTHROPIC_API_KEY is not configured.")
+        if not model:
+            raise RuntimeError("CLAUDE_MODEL is not configured.")
         self._resolved_api_key = api_key
         self._resolved_model = model
 

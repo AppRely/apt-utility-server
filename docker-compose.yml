@@ -19,6 +19,8 @@ services:
       start_period: 10s
 
   web:
+    # Set APT_UID/APT_GID to the host user's numeric IDs when they are not 1000.
+    user: "${APT_UID:-1000}:${APT_GID:-1000}"
     build:
       context: .
       args:
@@ -35,8 +37,6 @@ services:
 
     command: >
       sh -c "
-      cp pre-commit.example .git/hooks/pre-commit &&
-      chmod +x .git/hooks/pre-commit &&
       ./manage.py migrate &&
       ./manage.py runserver 0.0.0.0:8000
       "

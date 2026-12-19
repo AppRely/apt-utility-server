@@ -1,12 +1,11 @@
 import hashlib
 import logging
+import os
+import tempfile
 import time
+from pathlib import Path
 
-from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
-from django.db import DatabaseError
-
-from src.ai_assistant.models import AiProviderConfiguration
 
 logger = logging.getLogger(__name__)
 DEFAULT_MODEL = "claude-sonnet-4-5"
@@ -18,55 +17,83 @@ class AiCredentialError(RuntimeError):
     pass
 
 
-def _fernet():
-    key = getattr(settings, "AI_CREDENTIAL_ENCRYPTION_KEY", "")
-    if not key:
-        raise AiCredentialError("AI credential encryption is not configured.")
-    try:
-        return Fernet(key.encode() if isinstance(key, str) else key)
-    except (ValueError, TypeError):
-        raise AiCredentialError("AI credential encryption is not configured.") from None
-
-
 def mask_key(value):
     return f"{value[:7]}••••{value[-4:]}" if len(value) >= 12 else "••••"
 
 
-def get_configuration():
-    try:
-        return AiProviderConfiguration.objects.filter(id=1, provider="anthropic").first()
-    except DatabaseError:
-        logger.warning("AI provider configuration table is unavailable")
-        return None
-
-
 def get_configured_key_and_model():
-    configuration = get_configuration()
-    if configuration is None:
-        return None, settings.CLAUDE_MODEL
+    return os.getenv("ANTHROPIC_API_KEY", "").strip(), os.getenv("CLAUDE_MODEL", "").strip()
+
+
+def _env_path():
+    return Path(settings.ROOT_DIR) / ".env"
+
+
+def _read_env_lines():
     try:
-        key = _fernet().decrypt(configuration.encrypted_api_key.encode()).decode()
-    except (InvalidToken, UnicodeDecodeError):
-        logger.exception("Unable to decrypt Anthropic credential")
-        raise AiCredentialError("Configured AI credential is unavailable.") from None
-    return key, configuration.model
+        return _env_path().read_text(encoding="utf-8").splitlines(keepends=True)
+    except FileNotFoundError:
+        return []
+
+
+def _write_env_values(values):
+    path = _env_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing_stat = path.stat() if path.exists() else None
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".env.")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.writelines(values)
+        os.chmod(temporary, 0o600)
+        if existing_stat:
+            if (os.stat(temporary).st_uid, os.stat(temporary).st_gid) != (
+                existing_stat.st_uid,
+                existing_stat.st_gid,
+            ):
+                try:
+                    os.chown(temporary, existing_stat.st_uid, existing_stat.st_gid)
+                except OSError as error:
+                    raise AiCredentialError("Unable to preserve .env ownership safely.") from error
+            if (os.stat(temporary).st_uid, os.stat(temporary).st_gid) != (
+                existing_stat.st_uid,
+                existing_stat.st_gid,
+            ):
+                raise AiCredentialError("Unable to preserve .env ownership safely.")
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def save_configuration(api_key, model):
-    encrypted = _fernet().encrypt(api_key.encode()).decode()
-    return AiProviderConfiguration.objects.update_or_create(
-        id=1,
-        defaults={
-            "provider": "anthropic",
-            "encrypted_api_key": encrypted,
-            "model": model,
-            "masked_key": mask_key(api_key),
-        },
-    )[0]
+    lines = []
+    replaced_key = False
+    replaced_model = False
+    for line in _read_env_lines():
+        if line.startswith("ANTHROPIC_API_KEY="):
+            lines.append(f"ANTHROPIC_API_KEY={api_key}\n")
+            replaced_key = True
+        elif line.startswith("CLAUDE_MODEL="):
+            lines.append(f"CLAUDE_MODEL={model}\n")
+            replaced_model = True
+        else:
+            lines.append(line)
+    if not replaced_key:
+        lines.append(f"ANTHROPIC_API_KEY={api_key}\n")
+    if not replaced_model:
+        lines.append(f"CLAUDE_MODEL={model}\n")
+    _write_env_values(lines)
+    os.environ["ANTHROPIC_API_KEY"] = api_key
+    os.environ["CLAUDE_MODEL"] = model
+    invalidate_model_cache()
+    return mask_key(api_key)
 
 
 def remove_configuration():
-    AiProviderConfiguration.objects.filter(id=1).delete()
+    lines = [line for line in _read_env_lines() if not line.startswith(("ANTHROPIC_API_KEY=", "CLAUDE_MODEL="))]
+    _write_env_values(lines)
+    os.environ.pop("ANTHROPIC_API_KEY", None)
+    os.environ.pop("CLAUDE_MODEL", None)
     invalidate_model_cache()
 
 
