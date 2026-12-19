@@ -1,10 +1,9 @@
 import logging
 
+from django.db.models import Max, Min
 from rest_framework.exceptions import ValidationError
 
 from src.ai_assistant.context.project_context import validate_project_context
-from django.db.models import Max, Min
-
 from src.video.models import FrameObject
 from src.video.serializers import (
     InterpolateAllTrajectoriesSerializer,

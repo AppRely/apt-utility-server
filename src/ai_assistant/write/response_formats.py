@@ -5,8 +5,7 @@ def format_interpolation_preview(preview):
         nested = item.get("gaps") if isinstance(item, dict) else None
         records.extend(nested if isinstance(nested, list) else [item])
     details = "\n".join(
-        f"- Frames {gap.get('start_frame')}–{gap.get('end_frame')} "
-        f"({gap.get('gap', 'unknown')} frames)"
+        f"- Frames {gap.get('start_frame')}–{gap.get('end_frame')} ({gap.get('gap', 'unknown')} frames)"
         for gap in records
     )
     return (

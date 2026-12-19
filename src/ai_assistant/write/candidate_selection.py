@@ -7,7 +7,6 @@ from django.conf import settings
 
 from .confirmation_state import ConfirmationStateError
 
-
 SELECTION_TTL_SECONDS = 300
 
 

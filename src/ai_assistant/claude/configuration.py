@@ -1,5 +1,5 @@
-import logging
 import hashlib
+import logging
 import time
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -7,7 +7,6 @@ from django.conf import settings
 from django.db import DatabaseError
 
 from src.ai_assistant.models import AiProviderConfiguration
-
 
 logger = logging.getLogger(__name__)
 DEFAULT_MODEL = "claude-sonnet-4-5"

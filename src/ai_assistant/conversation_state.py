@@ -1,12 +1,10 @@
 import json
-from datetime import timedelta
 from uuid import uuid4
 
 import redis
 from django.conf import settings
 
 from src.ai_assistant.write.confirmation_state import ConfirmationStateError
-
 
 CONVERSATION_TTL_SECONDS = 1800
 

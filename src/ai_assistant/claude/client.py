@@ -66,7 +66,9 @@ class ClaudeClient:
                 request["tools"] = tools
             logger.info(
                 "Claude request started | purpose=%s | model=%s | tool_count=%s",
-                purpose, request_model, len(tools or []),
+                purpose,
+                request_model,
+                len(tools or []),
             )
             response = self._get_client().messages.create(**request)
         except anthropic.APIError as error:

@@ -32,9 +32,14 @@ def _env_bool(name, default=False):
 AI_ENABLED = _env_bool("AI_ENABLED")
 AI_DATA_AGENT_ENABLED = _env_bool("AI_DATA_AGENT_ENABLED")
 AI_CODE_AGENT_ENABLED = _env_bool("AI_CODE_AGENT_ENABLED")
+AI_FRONTEND_PATH = os.getenv(
+    "AI_FRONTEND_PATH",
+    os.path.join(ROOT_DIR, "..", "apt-utility-website"),
+)
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-4-5")
 AI_MAX_TOKENS = int(os.getenv("AI_MAX_TOKENS", "2048"))
+AI_CODE_MAX_TOKENS = int(os.getenv("AI_CODE_MAX_TOKENS", "8192"))
 AI_ROUTER_MAX_TOKENS = int(os.getenv("AI_ROUTER_MAX_TOKENS", "120"))
 AI_CLAUDE_TIMEOUT = float(os.getenv("AI_CLAUDE_TIMEOUT", "60"))
 AI_CONFIRMATION_TTL = int(os.getenv("AI_CONFIRMATION_TTL", "300"))

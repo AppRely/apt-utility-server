@@ -1,8 +1,15 @@
 from django.urls import path
 
 from .views import (
-    api_key_status, available_models, cancel_write, configure_api_key,
-    confirm_write, models_for_api_key, request_assistant, select_link_candidate, status,
+    api_key_status,
+    available_models,
+    cancel_write,
+    configure_api_key,
+    confirm_write,
+    models_for_api_key,
+    request_assistant,
+    select_link_candidate,
+    status,
 )
 
 app_name = "ai_assistant"

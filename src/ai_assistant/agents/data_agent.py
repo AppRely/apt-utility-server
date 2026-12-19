@@ -6,12 +6,11 @@ from django.conf import settings
 
 from src.ai_assistant.claude.client import ClaudeClient
 from src.ai_assistant.claude.token_tracking import get_usage
+from src.ai_assistant.instructions import load_instruction
 from src.ai_assistant.tools.data_registry import DATA_TOOLS, MAX_DATA_TOOL_CALLS, execute_data_tool
 from src.ai_assistant.write.candidate_selection import CandidateSelectionState
 from src.ai_assistant.write.confirmation_state import ConfirmationState
-from src.ai_assistant.write.previews import prepare_interpolation_preview
-from src.ai_assistant.write.previews import _active_bounds, prepare_link_preview
-from src.ai_assistant.instructions import load_instruction
+from src.ai_assistant.write.previews import _active_bounds, prepare_interpolation_preview, prepare_link_preview
 from src.ai_assistant.write.response_formats import format_interpolation_preview
 
 logger = logging.getLogger(__name__)
@@ -142,7 +141,8 @@ class DataAgent:
                                 f"Object {candidate_id} is the only next-link candidate for "
                                 f"Object {source_id} in Project {project_id}.\n\n"
                                 f"- Candidate start frame: {candidates[0].get('start_frame')}\n"
-                                f"- Coordinate distance: {candidates[0].get('coordinate_distance', candidates[0].get('distance'))}\n\n"
+                                f"- Coordinate distance: "
+                                f"{candidates[0].get('coordinate_distance', candidates[0].get('distance'))}\n\n"
                                 "Linking these trajectories will modify project data and "
                                 "create an undoable backend operation. Do you want to continue?"
                             ),

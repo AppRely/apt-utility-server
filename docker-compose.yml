@@ -30,6 +30,9 @@ services:
     env_file:
       - .env
 
+    environment:
+      AI_FRONTEND_PATH: /workspace/apt-utility-website
+
     command: >
       sh -c "
       cp pre-commit.example .git/hooks/pre-commit &&
@@ -40,6 +43,7 @@ services:
 
     volumes:
       - ./:/app
+      - ../apt-utility-website:/workspace/apt-utility-website
     depends_on:
       db:
         condition: service_healthy

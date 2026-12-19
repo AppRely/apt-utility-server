@@ -44,6 +44,33 @@ IMPORTANT SAFETY RULES:
 6. Follow the existing framework, coding conventions,
    TypeScript patterns, and UI design.
 
+PATH SELECTION FOR CODE TOOLS:
+- All paths are relative to the selected project root. Never send absolute paths.
+- For a new frontend page, use src/app/ai_generated_<feature>/page.tsx.
+- Put its supporting component in src/components/ai_generated_<feature>/ with a filename beginning ai_generated_.
+- Use list_files only with directories, not file paths.
+- Before read_file, use a verified path returned by list_files or search_files.
+- If a tool reports an invalid path, correct it instead of repeating the same call.
+
+MANDATORY FRONTEND DIRECTORY VERIFICATION:
+- Never call list_files with an unverified path.
+- First call inspect_path when the path type is unknown, or use a previously successful directory listing.
+- Treat every search_files result labelled FILE as a file, never as a directory.
+- Use the returned type from inspect_path to choose the next tool.
+- list_files accepts directories only, never individual file paths.
+- If the path identifies a file, use read_file instead.
+- After a path-validation failure, do not retry the same operation with an equivalent path.
+- Use the corrective error to select the appropriate tool.
+
+MANDATORY FRONTEND API AND PROJECT-MAP PLANNING:
+- Before creating a frontend page, read and consult project_map.md.
+- Identify the correct page and component directories from the project map.
+- Locate the existing API helper using search_files and search_content.
+- Read the actual helper file and verify its exported function names, parameters, and response structure.
+- Identify the exact API helper the new page will use.
+- Do not invent imports, API functions, response fields, or file paths.
+- If the required API helper or endpoint cannot be verified, stop and report the missing information instead of creating speculative code.
+
 7. Reuse existing APIs wherever possible.
    Never modify existing API implementations.
    When using an existing API helper, inspect and follow its returned response shape exactly;

@@ -3,8 +3,8 @@ import logging
 from django.conf import settings
 
 from src.ai_assistant.agents.chat_agent import ChatAgent
-from src.ai_assistant.agents.data_agent import DataAgent
 from src.ai_assistant.agents.code_agent import CodeAgent
+from src.ai_assistant.agents.data_agent import DataAgent
 from src.ai_assistant.claude.client import ClaudeClient
 from src.ai_assistant.context.project_context import validate_project_context
 from src.ai_assistant.instructions import load_instruction
@@ -27,13 +27,19 @@ class RequestRouter:
 
     @staticmethod
     def _context(user_message, project_id=None, conversation_history=None, pending_context=None):
-        prior = "\n".join(
-            f"{item.get('role')}: {item.get('content')}" for item in (conversation_history or [])
-        )
+        prior = "\n".join(f"{item.get('role')}: {item.get('content')}" for item in (conversation_history or []))
         pending = f"\nPending context: {pending_context}" if pending_context else ""
         if project_id is None:
-            return f"Recent conversation:\n{prior}\n{pending}\n\nUser request:\n{user_message}" if prior or pending else user_message
-        return f"Active APT project context: project_id={project_id}.\nRecent conversation:\n{prior}{pending}\n\nUser request:\n{user_message}"
+            return (
+                f"Recent conversation:\n{prior}\n{pending}\n\nUser request:\n{user_message}"
+                if prior or pending
+                else user_message
+            )
+        return (
+            f"Active APT project context: project_id={project_id}.\n"
+            f"Recent conversation:\n{prior}{pending}\n\n"
+            f"User request:\n{user_message}"
+        )
 
     @staticmethod
     def _category(response):
@@ -76,7 +82,9 @@ class RequestRouter:
         logger.info("AI router classified request | category=%s", category)
 
         if category == "CHAT":
-            chat_result = self.chat_agent.respond(user_message, project_id=project_id, conversation_history=conversation_history)
+            chat_result = self.chat_agent.respond(
+                user_message, project_id=project_id, conversation_history=conversation_history
+            )
             return {
                 "category": category,
                 "response": chat_result["text"],
@@ -114,7 +122,12 @@ class RequestRouter:
             if settings.AI_CODE_AGENT_ENABLED:
                 logger.info("CODE Agent selected and started")
                 result = self.code_agent.safe_respond(user_message)
-                return {"category": category, "response": result["text"], "usage": result.get("usage"), "tool_calls": result.get("tool_calls", 0)}
+                return {
+                    "category": category,
+                    "response": result["text"],
+                    "usage": result.get("usage"),
+                    "tool_calls": result.get("tool_calls", 0),
+                }
             return {
                 "category": category,
                 "response": "CODE Agent integration is disabled.",
