@@ -16,6 +16,7 @@ from .claude.configuration import (
     mask_key,
     remove_configuration,
     save_configuration,
+    update_model_configuration,
     validate_key,
 )
 from .claude.token_tracking import get_usage, reset_usage, start_usage_tracking
@@ -307,11 +308,24 @@ def configure_api_key(request):
         return Response({"success": True})
     serializer = ApiKeyConfigurationSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    api_key = serializer.validated_data["api_key"]
-    model = serializer.validated_data.get("model") or get_configured_key_and_model()[1]
+    api_key = serializer.validated_data.get("api_key")
+    requested_model = serializer.validated_data.get("model")
+    current_key, current_model = get_configured_key_and_model()
+    model = requested_model or current_model
     try:
-        validate_key(api_key)
-        masked_key = save_configuration(api_key, model)
+        if api_key:
+            validate_key(api_key)
+            masked_key = save_configuration(api_key, model)
+        else:
+            if not current_key:
+                return Response({"detail": "An API key is required before selecting a model."}, status=400)
+            models = list_models(current_key)
+            if model not in models:
+                return Response(
+                    {"detail": "The selected Claude model is not available for the configured API key."}, status=400
+                )
+            update_model_configuration(model)
+            masked_key = mask_key(current_key)
     except AiCredentialError:
         return Response({"detail": "Anthropic API key validation failed."}, status=400)
     return Response(

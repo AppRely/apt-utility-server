@@ -8,8 +8,13 @@ class AiRequestSerializer(serializers.Serializer):
 
 
 class ApiKeyConfigurationSerializer(serializers.Serializer):
-    api_key = serializers.CharField(write_only=True, trim_whitespace=True)
+    api_key = serializers.CharField(required=False, write_only=True, trim_whitespace=True)
     model = serializers.CharField(required=False, allow_blank=False, trim_whitespace=True)
+
+    def validate(self, attrs):
+        if not attrs.get("api_key") and not attrs.get("model"):
+            raise serializers.ValidationError("api_key or model is required.")
+        return attrs
 
 
 class ApiKeyModelsSerializer(serializers.Serializer):

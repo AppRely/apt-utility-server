@@ -89,6 +89,22 @@ def save_configuration(api_key, model):
     return mask_key(api_key)
 
 
+def update_model_configuration(model):
+    lines = []
+    replaced_model = False
+    for line in _read_env_lines():
+        if line.startswith("CLAUDE_MODEL="):
+            lines.append(f"CLAUDE_MODEL={model}\n")
+            replaced_model = True
+        else:
+            lines.append(line)
+    if not replaced_model:
+        lines.append(f"CLAUDE_MODEL={model}\n")
+    _write_env_values(lines)
+    os.environ["CLAUDE_MODEL"] = model
+    invalidate_model_cache()
+
+
 def remove_configuration():
     lines = [line for line in _read_env_lines() if not line.startswith(("ANTHROPIC_API_KEY=", "CLAUDE_MODEL="))]
     _write_env_values(lines)
