@@ -31,6 +31,11 @@ class ChatAgent:
                 return response
         return None
 
+    @classmethod
+    def simple_response(cls, message):
+        """Return the deterministic response for an exact simple greeting, if any."""
+        return cls._simple_response(message)
+
     @staticmethod
     def _text_from_response(response):
         content = getattr(response, "content", None) or []

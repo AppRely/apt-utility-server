@@ -8,6 +8,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from .agents.chat_agent import ChatAgent
 from .agents.router import RequestRouter
 from .claude.configuration import (
     AiCredentialError,
@@ -120,6 +121,33 @@ def request_assistant(request):
         )
         if deterministic_response is not None:
             return deterministic_response
+        simple_response = ChatAgent.simple_response(message)
+        if simple_response is not None:
+            conversation["history"] = (
+                conversation.get("history", [])
+                + [
+                    {"role": "user", "content": message[:2000]},
+                    {"role": "assistant", "content": simple_response[:2000]},
+                ]
+            )[-6:]
+            ConversationState().save(conversation_id, conversation)
+            return Response(
+                {
+                    "success": True,
+                    "agent": "CHAT",
+                    "response": simple_response,
+                    "action_type": None,
+                    "request_id": request_id,
+                    "execution_log": [
+                        {"step": "Request received", "status": "completed"},
+                        {"step": "Agent completed", "status": "completed", "agent": "CHAT"},
+                    ],
+                    "usage": get_usage(),
+                    "candidate_selection": None,
+                    "conversation_id": conversation_id,
+                    "action": None,
+                }
+            )
         result = RequestRouter().route(
             message,
             project_id=project_id,
