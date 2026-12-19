@@ -95,6 +95,16 @@ VERIFIED API RESPONSE SHAPES (backend envelope is {status, data, ...}):
 - getTrajectoryGaps(projectId, objectId, {minGap, limit}) is typed and already
   unwraps .data -> {project_id, object_id, largest_gap, gaps: [{start_frame,
   end_frame, gap}]}.
+- getTrajectoryClipSuggestions(projectId: number, {object_id, start_frame,
+  end_frame, limit?}, signal?) is typed (POST) and already unwraps .data ->
+  {project_id, object_id, analyzed_range: {start_frame, end_frame},
+  baseline_movement, suggestions: [{start_frame, end_frame, peak_frame, score,
+  peak_movement, reason}]}. It throws an Error on failure; limit defaults to 5.
+  Import it from "@/lib/api/getTrajectoryClipSuggestions". Take object_id,
+  start_frame and end_frame for the request from the selected entry of
+  getUniqueIds(projectId) -> .data.objects (it is exported from
+  "@/lib/api/getTrajectoryTable" and returns the raw response.json()). No file
+  reads are needed for these two helpers.
 
 8. Never add buttons or navigation items to existing sidebars.
 

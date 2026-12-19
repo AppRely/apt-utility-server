@@ -20,6 +20,8 @@ MAX_TOOL_CALLS = 8
 MAX_READ_ONLY_TOOL_CALLS = 5
 READ_ONLY_TOOLS = {"inspect_path", "list_files", "search_files", "search_content", "read_file", "read_file_range"}
 WRITE_TOOLS = {"create_file", "update_file"}
+# Cheap path checks; they still count toward MAX_TOOL_CALLS but not the exploration budget.
+UNCOUNTED_READ_TOOLS = {"inspect_path", "list_files"}
 SUMMARY_RESULT_CHARS = 400
 SUMMARY_MAX_CHARS = 2500
 TRUNCATED_RESPONSE_TEXT = (
@@ -153,7 +155,7 @@ class CodeAgent:
         return {"agent": "CODE", "text": text, "tool_calls": calls, "usage": get_usage()}
 
     @staticmethod
-    def _tools_for_phase(iteration, calls, read_only_calls):
+    def _tools_for_phase(iteration, counted_calls, read_only_calls):
         """Exploration tools until the read-only budget is spent, then write tools only.
 
         The tools list is never empty: the history can contain tool_use/tool_result blocks,
@@ -161,7 +163,7 @@ class CodeAgent:
         """
         implementation_phase = (
             iteration >= MAX_TOOL_CALLS - 1
-            or calls >= MAX_TOOL_CALLS - 3
+            or counted_calls >= MAX_TOOL_CALLS - 3
             or read_only_calls >= MAX_READ_ONLY_TOOL_CALLS
         )
         if implementation_phase:
@@ -230,13 +232,14 @@ class CodeAgent:
         messages = [{"role": "user", "content": original_prompt}]
         calls = 0
         read_only_calls = 0
+        uncounted_calls = 0
         progress_summary = ""
         read_cache = {}
         repeated_failures = {}
         created_files = []
         logger.info("CODE Agent started | task_type=%s", task_type)
         for iteration in range(MAX_TOOL_CALLS + 1):
-            tools = self._tools_for_phase(iteration, calls, read_only_calls)
+            tools = self._tools_for_phase(iteration, calls - uncounted_calls, read_only_calls)
             allowed_tools = {tool["name"] for tool in tools}
             response = self.claude_client.send_message(
                 messages=messages,
@@ -268,7 +271,11 @@ class CodeAgent:
                     }
                 elif calls >= MAX_TOOL_CALLS:
                     result = {"success": False, "error": "CODE tool-call limit reached."}
-                elif block.name in READ_ONLY_TOOLS and read_only_calls >= MAX_READ_ONLY_TOOL_CALLS:
+                elif (
+                    block.name in READ_ONLY_TOOLS
+                    and block.name not in UNCOUNTED_READ_TOOLS
+                    and read_only_calls >= MAX_READ_ONLY_TOOL_CALLS
+                ):
                     result = {
                         "success": False,
                         "error": (
@@ -325,7 +332,10 @@ class CodeAgent:
                     logger.info("CODE tool execution completed | tool=%s | success=%s", block.name, result["success"])
                     calls += 1
                     if result["success"] and block.name in READ_ONLY_TOOLS:
-                        read_only_calls += 1
+                        if block.name in UNCOUNTED_READ_TOOLS:
+                            uncounted_calls += 1
+                        else:
+                            read_only_calls += 1
                         read_cache[cache_key] = result
                     elif result["success"] and block.name == "create_file":
                         created_files.append((block.input.get("project"), block.input.get("relative_path", "")))
