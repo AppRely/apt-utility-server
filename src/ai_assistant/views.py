@@ -1,0 +1,386 @@
+import logging
+from uuid import uuid4
+
+from django.conf import settings
+from drf_yasg.utils import swagger_auto_schema
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+
+from .agents.chat_agent import ChatAgent
+from .agents.router import RequestRouter
+from .claude.configuration import (
+    AiCredentialError,
+    get_configured_key_and_model,
+    list_models,
+    mask_key,
+    remove_configuration,
+    save_configuration,
+    update_model_configuration,
+    validate_key,
+)
+from .claude.token_tracking import get_usage, reset_usage, start_usage_tracking
+from .conversation_state import ConversationState
+from .serializers import AiRequestSerializer, ApiKeyConfigurationSerializer, ApiKeyModelsSerializer
+from .write.candidate_selection import CandidateSelectionState
+from .write.confirmation_state import ConfirmationState
+from .write.executor import cancel_confirmed, execute_confirmed
+from .write.intent_dispatcher import dispatch_write_intent
+from .write.previews import _active_bounds, prepare_link_preview
+
+logger = logging.getLogger(__name__)
+
+
+def _frontend_action(action):
+    """Translate the durable confirmation record to the POC/frontend shape."""
+    if not action:
+        return None
+    payload = action.get("payload") or {}
+    result = {
+        "action_id": action.get("confirmation_id"),
+        "project_id": payload.get("project_id"),
+        "action_kind": action.get("action_kind"),
+    }
+    for key in (
+        "object_id",
+        "object_ids",
+        "object_1_id",
+        "object_1_start",
+        "object_1_end",
+        "object_2_id",
+        "object_2_start",
+        "object_2_end",
+        "gap_count",
+        "gaps",
+        "scope",
+    ):
+        if key in payload:
+            result[key] = payload[key]
+    return result
+
+
+def _response_text(payload):
+    return payload.get("response") or payload.get("message")
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def status(request):
+    api_key, model = get_configured_key_and_model()
+    configured = bool(api_key and model)
+    return Response(
+        {
+            "success": True,
+            "app": "ai_assistant",
+            "enabled": settings.AI_ENABLED,
+            "data_agent_enabled": settings.AI_DATA_AGENT_ENABLED,
+            "code_agent_enabled": settings.AI_CODE_AGENT_ENABLED,
+            "configured": configured,
+            "model": model if configured else None,
+        }
+    )
+
+
+@swagger_auto_schema(method="post", request_body=AiRequestSerializer)
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def request_assistant(request):
+    serializer = AiRequestSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    if not settings.AI_ENABLED:
+        return Response(
+            {
+                "success": False,
+                "agent": None,
+                "response": "AI Assistant is disabled.",
+                "request_id": None,
+                "execution_log": [],
+                "usage": None,
+            }
+        )
+    usage_token = start_usage_tracking()
+    try:
+        request_id = str(uuid4())
+        logger.info(
+            "AI request received | request_id=%s | project_id=%s",
+            request_id,
+            serializer.validated_data.get("project_id"),
+        )
+        conversation_id, conversation = ConversationState().get_or_create(
+            serializer.validated_data.get("conversation_id")
+        )
+        message = serializer.validated_data["message"]
+        project_id = serializer.validated_data.get("project_id")
+        deterministic_response = dispatch_write_intent(
+            message=message,
+            project_id=project_id,
+            request_id=request_id,
+            conversation_id=conversation_id,
+            usage=get_usage,
+        )
+        if deterministic_response is not None:
+            return deterministic_response
+        simple_response = ChatAgent.simple_response(message)
+        if simple_response is not None:
+            conversation["history"] = (
+                conversation.get("history", [])
+                + [
+                    {"role": "user", "content": message[:2000]},
+                    {"role": "assistant", "content": simple_response[:2000]},
+                ]
+            )[-6:]
+            ConversationState().save(conversation_id, conversation)
+            return Response(
+                {
+                    "success": True,
+                    "agent": "CHAT",
+                    "response": simple_response,
+                    "action_type": None,
+                    "request_id": request_id,
+                    "execution_log": [
+                        {"step": "Request received", "status": "completed"},
+                        {"step": "Agent completed", "status": "completed", "agent": "CHAT"},
+                    ],
+                    "usage": get_usage(),
+                    "candidate_selection": None,
+                    "conversation_id": conversation_id,
+                    "action": None,
+                }
+            )
+        result = RequestRouter().route(
+            message,
+            project_id=project_id,
+            conversation_history=conversation.get("history", []),
+            pending_context=conversation.get("pending_data"),
+        )
+        conversation["history"] = (
+            conversation.get("history", [])
+            + [{"role": "user", "content": message[:2000]}, {"role": "assistant", "content": result["response"][:2000]}]
+        )[-6:]
+        conversation["pending_data"] = result.get("pending_data")
+        conversation["pending_link"] = result.get("action")
+        ConversationState().save(conversation_id, conversation)
+        return Response(
+            {
+                "success": result["category"] != "CLARIFY",
+                "agent": result["category"],
+                "response": result["response"],
+                "action_type": "candidate_selection_required"
+                if result.get("candidate_selection")
+                else "confirmation_required"
+                if result.get("action")
+                else None,
+                "request_id": request_id,
+                "execution_log": [
+                    {"step": "Request received", "status": "completed"},
+                    {"step": "Agent completed", "status": "completed", "agent": result["category"]},
+                ],
+                "usage": result.get("usage") or get_usage(),
+                "candidate_selection": result.get("candidate_selection"),
+                "conversation_id": conversation_id,
+                "action": _frontend_action(result.get("action")),
+            }
+        )
+    except Exception as error:
+        logger.exception("AI request failed | request_id=%s | error_type=%s", request_id, type(error).__name__)
+        raise
+    finally:
+        reset_usage(usage_token)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def confirm_write(request):
+    confirmation_id = request.data.get("confirmation_id")
+    if not isinstance(confirmation_id, str) or not confirmation_id.strip():
+        return Response({"success": False, "status": "INVALID", "message": "confirmation_id is required."}, status=400)
+    logger.info("Write confirmation started | confirmation_id=%s", confirmation_id.strip())
+    result = execute_confirmed(confirmation_id.strip())
+    logger.info(
+        "Write confirmation completed | confirmation_id=%s | status=%s", confirmation_id.strip(), result.get("status")
+    )
+    result.setdefault("response", _response_text(result))
+    return Response(result)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def cancel_write(request):
+    confirmation_id = request.data.get("confirmation_id")
+    if not isinstance(confirmation_id, str) or not confirmation_id.strip():
+        return Response({"success": False, "status": "INVALID", "message": "confirmation_id is required."}, status=400)
+    logger.info("Write cancellation started | confirmation_id=%s", confirmation_id.strip())
+    result = cancel_confirmed(confirmation_id.strip())
+    logger.info(
+        "Write cancellation completed | confirmation_id=%s | status=%s", confirmation_id.strip(), result.get("status")
+    )
+    result.setdefault("response", _response_text(result))
+    return Response(result)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def select_link_candidate(request):
+    selection_id = request.data.get("selection_id")
+    candidate_id = request.data.get("candidate_id")
+    if not isinstance(selection_id, str) or not selection_id.strip():
+        return Response(
+            {"success": False, "action_type": "link_error", "response": "selection_id is required."}, status=400
+        )
+    if not isinstance(candidate_id, int) or isinstance(candidate_id, bool):
+        return Response(
+            {"success": False, "action_type": "link_error", "response": "candidate_id is required."}, status=400
+        )
+    try:
+        state = CandidateSelectionState()
+        selection = state.get(selection_id.strip())
+        if not selection:
+            return Response(
+                {
+                    "success": False,
+                    "action_type": "link_error",
+                    "response": "This candidate selection is no longer available.",
+                },
+                status=410,
+            )
+        candidate = next(
+            (item for item in selection.get("candidates", []) if item.get("object_id") == candidate_id), None
+        )
+        if candidate is None:
+            return Response(
+                {
+                    "success": False,
+                    "action_type": "link_error",
+                    "response": "That candidate is not available for this request.",
+                },
+                status=400,
+            )
+        source_start, source_end = _active_bounds(selection["project_id"], selection["source_object_id"])
+        candidate_start, candidate_end = _active_bounds(selection["project_id"], candidate_id)
+        preview = prepare_link_preview(
+            project_id=selection["project_id"],
+            payload={
+                "operation": "link",
+                "object_1_id": selection["source_object_id"],
+                "object_1_start": source_start,
+                "object_1_end": source_end,
+                "object_2_id": candidate_id,
+                "object_2_start": candidate_start,
+                "object_2_end": candidate_end,
+            },
+        )
+        action = ConfirmationState().create(preview)
+        state.delete(selection_id.strip())
+        logger.info(
+            "Candidate selection converted to link confirmation | selection_id=%s | confirmation_id=%s | project_id=%s",
+            selection_id.strip(),
+            action.get("confirmation_id"),
+            selection.get("project_id"),
+        )
+        response = (
+            f"Do you want to link Object {candidate_id} into Object {selection['source_object_id']}?\n\n"
+            f"- Project ID: {selection['project_id']}\n"
+            f"- Existing object end frame: {selection.get('source_end_frame')}\n"
+            f"- Suggested object start frame: {candidate.get('start_frame')}\n"
+            f"- Coordinate distance: {candidate.get('coordinate_distance', candidate.get('distance'))}"
+        )
+        return Response(
+            {
+                "success": True,
+                "action_type": "confirmation_required",
+                "response": response,
+                "action": _frontend_action(action),
+            }
+        )
+    except ValidationError as error:
+        return Response(
+            {
+                "success": False,
+                "action_type": "link_error",
+                "response": f"The selected link is not allowed: {error.detail}",
+            },
+            status=400,
+        )
+    except Exception:
+        return Response(
+            {
+                "success": False,
+                "action_type": "link_error",
+                "response": "The selected link could not be prepared safely.",
+            },
+            status=400,
+        )
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def api_key_status(request):
+    api_key, model = get_configured_key_and_model()
+    configured = bool(api_key)
+    return Response(
+        {
+            "configured": configured,
+            "provider": "anthropic",
+            "masked_key": mask_key(api_key) if configured else None,
+            "model": model if configured and model else None,
+        }
+    )
+
+
+@api_view(["POST", "DELETE"])
+@permission_classes([AllowAny])
+def configure_api_key(request):
+    if request.method == "DELETE":
+        remove_configuration()
+        return Response({"success": True})
+    serializer = ApiKeyConfigurationSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    api_key = serializer.validated_data.get("api_key")
+    requested_model = serializer.validated_data.get("model")
+    current_key, current_model = get_configured_key_and_model()
+    model = requested_model or current_model
+    try:
+        if api_key:
+            validate_key(api_key)
+            masked_key = save_configuration(api_key, model)
+        else:
+            if not current_key:
+                return Response({"detail": "An API key is required before selecting a model."}, status=400)
+            models = list_models(current_key)
+            if model not in models:
+                return Response(
+                    {"detail": "The selected Claude model is not available for the configured API key."}, status=400
+                )
+            update_model_configuration(model)
+            masked_key = mask_key(current_key)
+    except AiCredentialError:
+        return Response({"detail": "Anthropic API key validation failed."}, status=400)
+    return Response(
+        {"success": True, "provider": "anthropic", "masked_key": masked_key, "model": model},
+    )
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def available_models(request):
+    api_key, model = get_configured_key_and_model()
+    if not api_key:
+        return Response({"models": [], "configured": False, "selected_model": None})
+    try:
+        models = list_models(api_key)
+    except Exception:
+        return Response({"detail": "Unable to load available Claude models."}, status=502)
+    return Response({"models": models, "configured": True, "selected_model": model})
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def models_for_api_key(request):
+    serializer = ApiKeyModelsSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    try:
+        models = list_models(serializer.validated_data["api_key"])
+    except Exception:
+        return Response({"detail": "Unable to load models for this API key."}, status=400)
+    return Response({"models": models, "configured": False})
