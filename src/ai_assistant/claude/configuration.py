@@ -36,6 +36,21 @@ def _read_env_lines():
         return []
 
 
+def _target_owner(path, existing_stat):
+    """Owner for the rewritten .env: the current owner, except never carry root forward.
+
+    If the existing file is root-owned but the project directory is not (a bind-mounted
+    host checkout), use the directory's owner so a stray root-owned .env is self-healed.
+    """
+    if existing_stat is None:
+        return None
+    if existing_stat.st_uid == 0:
+        parent = path.parent.stat()
+        if parent.st_uid != 0:
+            return parent.st_uid, parent.st_gid
+    return existing_stat.st_uid, existing_stat.st_gid
+
+
 def _write_env_values(values):
     path = _env_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,19 +60,16 @@ def _write_env_values(values):
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             stream.writelines(values)
         os.chmod(temporary, 0o600)
-        if existing_stat:
-            if (os.stat(temporary).st_uid, os.stat(temporary).st_gid) != (
-                existing_stat.st_uid,
-                existing_stat.st_gid,
-            ):
+        owner = _target_owner(path, existing_stat)
+        if owner:
+            temporary_stat = os.stat(temporary)
+            if (temporary_stat.st_uid, temporary_stat.st_gid) != owner:
                 try:
-                    os.chown(temporary, existing_stat.st_uid, existing_stat.st_gid)
+                    os.chown(temporary, *owner)
                 except OSError as error:
                     raise AiCredentialError("Unable to preserve .env ownership safely.") from error
-            if (os.stat(temporary).st_uid, os.stat(temporary).st_gid) != (
-                existing_stat.st_uid,
-                existing_stat.st_gid,
-            ):
+            temporary_stat = os.stat(temporary)
+            if (temporary_stat.st_uid, temporary_stat.st_gid) != owner:
                 raise AiCredentialError("Unable to preserve .env ownership safely.")
         os.replace(temporary, path)
     finally:

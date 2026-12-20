@@ -34,6 +34,8 @@ services:
 
     environment:
       AI_FRONTEND_PATH: /workspace/apt-utility-website
+      # The container user (APT_UID) has no home directory; give git/pre-commit a writable one.
+      HOME: /tmp
 
     command: >
       sh -c "
