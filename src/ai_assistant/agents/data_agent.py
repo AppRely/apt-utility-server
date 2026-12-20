@@ -4,6 +4,7 @@ import logging
 import anthropic
 from django.conf import settings
 
+from src.ai_assistant.activity import record_activity
 from src.ai_assistant.claude.client import ClaudeClient
 from src.ai_assistant.claude.token_tracking import get_usage
 from src.ai_assistant.instructions import load_instruction
@@ -75,6 +76,7 @@ class DataAgent:
             messages.append({"role": "assistant", "content": response.content})
             tool_results = []
             for block in tool_blocks:
+                record_activity(stage="data_tool", message=f"DATA tool {block.name} started", status="running")
                 logger.info("DATA tool execution started | tool=%s", block.name)
                 result = self.tool_executor(
                     block.name,
@@ -87,6 +89,11 @@ class DataAgent:
                     "DATA tool execution completed | tool=%s | success=%s",
                     block.name,
                     result.get("success", False),
+                )
+                record_activity(
+                    stage="data_tool",
+                    message=f"DATA tool {block.name} {'completed' if result.get('success', False) else 'failed'}",
+                    status="completed" if result.get("success", False) else "failed",
                 )
                 tool_results.append(
                     {

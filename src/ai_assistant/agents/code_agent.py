@@ -5,6 +5,7 @@ import re
 import anthropic
 from django.conf import settings
 
+from src.ai_assistant.activity import record_activity
 from src.ai_assistant.claude.client import ClaudeClient
 from src.ai_assistant.claude.token_tracking import get_usage
 from src.ai_assistant.instructions import load_instruction
@@ -238,6 +239,7 @@ class CodeAgent:
         repeated_failures = {}
         created_files = []
         logger.info("CODE Agent started | task_type=%s", task_type)
+        record_activity(stage="code", message="CODE Agent started", status="running")
         for iteration in range(MAX_TOOL_CALLS + 1):
             tools = self._tools_for_phase(iteration, calls - uncounted_calls, read_only_calls)
             allowed_tools = {tool["name"] for tool in tools}
@@ -285,6 +287,7 @@ class CodeAgent:
                     }
                 else:
                     logger.info("CODE tool execution started | tool=%s", block.name)
+                    record_activity(stage="code_tool", message=f"CODE tool {block.name} started", status="running")
                     cache_key = (block.name, json.dumps(block.input, sort_keys=True, default=str))
                     if block.name in READ_ONLY_TOOLS and cache_key in read_cache:
                         logger.info("Using cached CODE tool result | tool=%s", block.name)
@@ -330,6 +333,11 @@ class CodeAgent:
                             logger.exception("CODE tool execution failed | tool=%s", block.name)
                             result = {"success": False, "error": "CODE tool execution failed safely."}
                     logger.info("CODE tool execution completed | tool=%s | success=%s", block.name, result["success"])
+                    record_activity(
+                        stage="code_tool",
+                        message=f"CODE tool {block.name} {'completed' if result['success'] else 'failed'}",
+                        status="completed" if result["success"] else "failed",
+                    )
                     calls += 1
                     if result["success"] and block.name in READ_ONLY_TOOLS:
                         if block.name in UNCOUNTED_READ_TOOLS:

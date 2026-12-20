@@ -2,6 +2,7 @@ import logging
 
 from django.conf import settings
 
+from src.ai_assistant.activity import record_activity
 from src.ai_assistant.agents.chat_agent import ChatAgent
 from src.ai_assistant.agents.code_agent import CodeAgent
 from src.ai_assistant.agents.data_agent import DataAgent
@@ -79,6 +80,7 @@ class RequestRouter:
             purpose="ROUTER",
         )
         category = self._category(response)
+        record_activity(stage="router", message=f"Router selected {category}", status="completed")
         logger.info("AI router classified request | category=%s", category)
 
         if category == "CHAT":

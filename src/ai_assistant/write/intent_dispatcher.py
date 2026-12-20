@@ -4,6 +4,8 @@ from django.db import DatabaseError
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
+from src.ai_assistant.activity import record_activity
+
 from .confirmation_state import ConfirmationState
 from .intent_detection import is_gap_request, link_object_ids, requested_object_id
 from .previews import _active_bounds, prepare_interpolation_preview, prepare_link_preview
@@ -41,6 +43,7 @@ def dispatch_write_intent(*, message, project_id, request_id, conversation_id, u
     """Return a response for deterministic write intent, or None for normal routing."""
     parsed_link_object_ids = link_object_ids(message)
     if parsed_link_object_ids is not None:
+        record_activity(stage="link_preview", message="Link preview started", status="running")
         if project_id is None:
             return Response(
                 {
@@ -117,6 +120,7 @@ def dispatch_write_intent(*, message, project_id, request_id, conversation_id, u
             project_id,
             action.get("confirmation_id"),
         )
+        record_activity(stage="link_preview", message="Link preview completed", status="completed")
         return Response(
             {
                 "success": True,
@@ -140,6 +144,7 @@ def dispatch_write_intent(*, message, project_id, request_id, conversation_id, u
 
     if not is_gap_request(message):
         return None
+    record_activity(stage="interpolation_preview", message="Interpolation preview started", status="running")
     if project_id is None:
         return Response(
             {

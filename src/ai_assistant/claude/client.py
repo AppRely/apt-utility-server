@@ -3,6 +3,8 @@ import logging
 import anthropic
 from django.conf import settings
 
+from src.ai_assistant.activity import record_activity
+
 from .configuration import AiCredentialError, get_configured_key_and_model
 from .token_tracking import get_usage, record_usage
 
@@ -70,6 +72,7 @@ class ClaudeClient:
                 request_model,
                 len(tools or []),
             )
+            record_activity(stage="claude", message=f"Claude {purpose.lower()} request started", status="running")
             response = self._get_client().messages.create(**request)
         except anthropic.APIError as error:
             logger.error(
@@ -80,5 +83,6 @@ class ClaudeClient:
             raise
 
         record_usage(response)
+        record_activity(stage="claude", message=f"Claude {purpose.lower()} request completed", status="completed")
         logger.info("Claude request completed | purpose=%s | usage=%s", purpose, get_usage())
         return response

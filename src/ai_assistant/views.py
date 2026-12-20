@@ -8,6 +8,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from .activity import get_activity, record_activity, reset_activity, start_activity
 from .agents.chat_agent import ChatAgent
 from .agents.router import RequestRouter
 from .claude.configuration import (
@@ -100,8 +101,10 @@ def request_assistant(request):
             }
         )
     usage_token = start_usage_tracking()
+    activity_token = start_activity()
     try:
         request_id = str(uuid4())
+        record_activity(stage="request", message="AI request received", status="completed")
         logger.info(
             "AI request received | request_id=%s | project_id=%s",
             request_id,
@@ -120,9 +123,12 @@ def request_assistant(request):
             usage=get_usage,
         )
         if deterministic_response is not None:
+            record_activity(stage="request", message="AI request completed", status="completed")
+            deterministic_response.data["activity_logs"] = get_activity()
             return deterministic_response
         simple_response = ChatAgent.simple_response(message)
         if simple_response is not None:
+            record_activity(stage="request", message="AI request completed", status="completed")
             conversation["history"] = (
                 conversation.get("history", [])
                 + [
@@ -146,6 +152,7 @@ def request_assistant(request):
                     "candidate_selection": None,
                     "conversation_id": conversation_id,
                     "action": None,
+                    "activity_logs": get_activity(),
                 }
             )
         result = RequestRouter().route(
@@ -161,6 +168,7 @@ def request_assistant(request):
         conversation["pending_data"] = result.get("pending_data")
         conversation["pending_link"] = result.get("action")
         ConversationState().save(conversation_id, conversation)
+        record_activity(stage="request", message="AI request completed", status="completed")
         return Response(
             {
                 "success": result["category"] != "CLARIFY",
@@ -180,12 +188,15 @@ def request_assistant(request):
                 "candidate_selection": result.get("candidate_selection"),
                 "conversation_id": conversation_id,
                 "action": _frontend_action(result.get("action")),
+                "activity_logs": get_activity(),
             }
         )
     except Exception as error:
+        record_activity(stage="request", message="AI request failed", status="failed")
         logger.exception("AI request failed | request_id=%s | error_type=%s", request_id, type(error).__name__)
         raise
     finally:
+        reset_activity(activity_token)
         reset_usage(usage_token)
 
 
