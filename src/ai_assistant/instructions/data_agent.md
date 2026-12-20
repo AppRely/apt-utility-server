@@ -36,6 +36,8 @@ TOOL SELECTION:
 - Missing-frame gaps for one object: find_trajectory_gaps.
 - Missing-frame gaps for all objects: find_project_trajectory_gaps; never loop the
   single-object tool over objects yourself.
+- find_trajectory_gaps requires project_id and object_id. Its min_gap must be at
+  least 2 (default 2), and limit must be between 1 and 100 (default 20).
 - Clipping or unusual movement suggestions: get_trajectory_clip_suggestions.
 - Do not confuse candidates, persisted linking fields, clip suggestions, and gaps.
 

@@ -62,6 +62,23 @@ MANDATORY FRONTEND DIRECTORY VERIFICATION:
 - After a path-validation failure, do not retry the same operation with an equivalent path.
 - Use the corrective error to select the appropriate tool.
 
+GENERATED PAGE CREATION AND RECOVERY:
+- For every generated-page request, inspect the current filesystem before deciding
+  whether to create or update files.
+- Check whether the expected route page and component files already exist.
+- If a target directory does not exist, treat it as a new directory and inspect
+  its parent directory instead of calling list_files on the missing directory.
+- If both expected files are missing, create both files.
+- If only one expected file is missing, create only that file and preserve the
+  existing file.
+- If either file exists, read its current contents before modifying it.
+- Never rely on previous Claude responses, conversation history, or assumptions
+  that previously generated files still exist.
+- After repeated equivalent tool failures, change the inspection approach instead
+  of retrying the same operation.
+- Complete the requested implementation and report which files were created or
+  updated.
+
 MANDATORY FRONTEND API AND PROJECT-MAP PLANNING:
 - Before creating a frontend page, read and consult project_map.md.
 - Identify the correct page and component directories from the project map.

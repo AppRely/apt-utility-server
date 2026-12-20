@@ -338,11 +338,13 @@ class CodeAgent:
                         message=f"CODE tool {block.name} {'completed' if result['success'] else 'failed'}",
                         status="completed" if result["success"] else "failed",
                     )
-                    calls += 1
-                    if result["success"] and block.name in READ_ONLY_TOOLS:
+                    if not (block.name in READ_ONLY_TOOLS and cache_key in read_cache):
                         if block.name in UNCOUNTED_READ_TOOLS:
                             uncounted_calls += 1
                         else:
+                            calls += 1
+                    if result["success"] and block.name in READ_ONLY_TOOLS:
+                        if block.name not in UNCOUNTED_READ_TOOLS:
                             read_only_calls += 1
                         read_cache[cache_key] = result
                     elif result["success"] and block.name == "create_file":

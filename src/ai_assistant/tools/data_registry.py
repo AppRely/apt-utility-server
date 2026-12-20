@@ -42,8 +42,8 @@ DATA_TOOLS = [
             "properties": {
                 "project_id": {"type": "integer", "minimum": 1},
                 "object_id": {"type": "integer", "minimum": 0},
-                "min_gap": {"type": "integer", "minimum": 2},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                "min_gap": {"type": "integer", "minimum": 2, "default": 2},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
             },
             "required": ["project_id", "object_id"],
             "additionalProperties": False,
