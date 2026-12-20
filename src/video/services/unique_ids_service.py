@@ -16,25 +16,13 @@ class UniqueIdsService:
     COORDINATE_BATCH_SIZE = 200
 
     @staticmethod
-    def fetch(
-        *,
-        project_id,
-        start_frame=None,
-        end_frame=None,
-    ):
-
-        # =====================================
-        # BASE QUERY
-        # =====================================
+    def _base_queryset(project_id, start_frame=None, end_frame=None, object_id=None):
+        """Active frame objects of a project, optionally limited to a frame range and/or one object."""
 
         base_qs = FrameObject.objects.filter(
             frame__project_id_id=project_id,
             is_active=True,
         )
-
-        # =====================================
-        # OPTIONAL RANGE FILTER
-        # =====================================
 
         if (
             start_frame is not None
@@ -45,6 +33,43 @@ class UniqueIdsService:
                 frame__frame_no__gte=start_frame,
                 frame__frame_no__lte=end_frame,
             )
+
+        if object_id is not None:
+            base_qs = base_qs.filter(object_id=object_id)
+
+        return base_qs
+
+    @staticmethod
+    def count(*, project_id):
+        """Number of distinct active objects, i.e. len(fetch(...)["objects"]) without building the rows."""
+
+        return (
+            UniqueIdsService._base_queryset(project_id)
+            .order_by()
+            .values("object_id")
+            .distinct()
+            .count()
+        )
+
+    @staticmethod
+    def fetch(
+        *,
+        project_id,
+        start_frame=None,
+        end_frame=None,
+        object_id=None,
+    ):
+
+        # =====================================
+        # BASE QUERY (optional frame range / single object)
+        # =====================================
+
+        base_qs = UniqueIdsService._base_queryset(
+            project_id,
+            start_frame,
+            end_frame,
+            object_id,
+        )
 
         # =====================================
         # AGGREGATION

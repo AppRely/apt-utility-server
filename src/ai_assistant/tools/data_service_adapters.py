@@ -43,8 +43,7 @@ def _frame_range(start_frame, end_frame):
 def get_project_object_count(*, project_id):
     _integer(project_id, "project_id", 1)
     validate_project_context(project_id)
-    result = UniqueIdsService.fetch(project_id=project_id)
-    return {"project_id": project_id, "object_count": len(result.get("objects", []))}
+    return {"project_id": project_id, "object_count": UniqueIdsService.count(project_id=project_id)}
 
 
 def get_unique_ids(*, project_id, object_id, start_frame=None, end_frame=None):
@@ -55,7 +54,9 @@ def get_unique_ids(*, project_id, object_id, start_frame=None, end_frame=None):
         raise ValidationError({"frame_range": "start_frame and end_frame must be supplied together."})
     if start_frame is not None:
         _frame_range(start_frame, end_frame)
-    result = UniqueIdsService.fetch(project_id=project_id, start_frame=start_frame, end_frame=end_frame)
+    result = UniqueIdsService.fetch(
+        project_id=project_id, start_frame=start_frame, end_frame=end_frame, object_id=object_id
+    )
     return {
         "project_id": project_id,
         "object_id": object_id,

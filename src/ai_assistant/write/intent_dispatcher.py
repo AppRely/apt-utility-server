@@ -7,36 +7,12 @@ from rest_framework.response import Response
 from src.ai_assistant.activity import record_activity
 
 from .confirmation_state import ConfirmationState
+from .frontend_actions import frontend_action
 from .intent_detection import is_gap_request, link_object_ids, requested_object_id
 from .previews import _active_bounds, prepare_interpolation_preview, prepare_link_preview
 from .response_formats import format_interpolation_preview
 
 logger = logging.getLogger(__name__)
-
-
-def _frontend_action(action):
-    payload = action.get("payload") or {}
-    result = {
-        "action_id": action.get("confirmation_id"),
-        "project_id": payload.get("project_id"),
-        "action_kind": action.get("action_kind"),
-    }
-    for key in (
-        "object_id",
-        "object_ids",
-        "object_1_id",
-        "object_1_start",
-        "object_1_end",
-        "object_2_id",
-        "object_2_start",
-        "object_2_end",
-        "gap_count",
-        "gaps",
-        "scope",
-    ):
-        if key in payload:
-            result[key] = payload[key]
-    return result
 
 
 def dispatch_write_intent(*, message, project_id, request_id, conversation_id, usage):
@@ -134,7 +110,7 @@ def dispatch_write_intent(*, message, project_id, request_id, conversation_id, u
                     "undoable backend operation. Do you want to continue?"
                 ),
                 "action_type": "confirmation_required",
-                "action": _frontend_action(action),
+                "action": frontend_action(action),
                 "request_id": request_id,
                 "execution_log": [{"step": "Link preview", "status": "completed", "agent": "DATA"}],
                 "usage": usage(),
@@ -214,7 +190,7 @@ def dispatch_write_intent(*, message, project_id, request_id, conversation_id, u
             "agent": "DATA",
             "response": format_interpolation_preview(preview),
             "action_type": "confirmation_required",
-            "action": _frontend_action(action),
+            "action": frontend_action(action),
             "request_id": request_id,
             "execution_log": [{"step": "Interpolation preview", "status": "completed", "agent": "DATA"}],
             "usage": usage(),

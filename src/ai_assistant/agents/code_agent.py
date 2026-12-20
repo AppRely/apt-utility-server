@@ -9,22 +9,28 @@ from src.ai_assistant.activity import record_activity
 from src.ai_assistant.claude.client import ClaudeClient
 from src.ai_assistant.claude.token_tracking import get_usage
 from src.ai_assistant.instructions import load_instruction
-from src.ai_assistant.tools.code_tools import CODE_TOOLS, CodeToolValidationError, _root, execute_code_tool
+from src.ai_assistant.tools.code_tools import CODE_TOOLS, CodeToolValidationError, _path, _root, execute_code_tool
 
 logger = logging.getLogger(__name__)
 CODE_AGENT_INSTRUCTIONS = (
     load_instruction("code_agent.md")
-    + "\n\nPROJECT MAP (read this before frontend exploration):\n"
+    + "\n\nPROJECT MAP (already provided here; use it for frontend exploration and do not try to read it with tools):\n"
     + load_instruction("project_map.md")
 )
 MAX_TOOL_CALLS = 8
 MAX_READ_ONLY_TOOL_CALLS = 5
 READ_ONLY_TOOLS = {"inspect_path", "list_files", "search_files", "search_content", "read_file", "read_file_range"}
 WRITE_TOOLS = {"create_file", "update_file"}
-# Cheap path checks; they still count toward MAX_TOOL_CALLS but not the exploration budget.
+FILE_READ_TOOLS = {"read_file", "read_file_range"}
+# Cheap path checks: they use neither MAX_TOOL_CALLS nor the exploration budget; MAX_UNCOUNTED_TOOL_CALLS bounds them.
 UNCOUNTED_READ_TOOLS = {"inspect_path", "list_files"}
-SUMMARY_RESULT_CHARS = 400
-SUMMARY_MAX_CHARS = 2500
+MAX_UNCOUNTED_TOOL_CALLS = 8
+SUMMARY_RESULT_CHARS = 400  # search hits, listings, path checks
+SUMMARY_FILE_CHARS = 800  # condensed content of a non-API file (e.g. one usage example)
+SUMMARY_API_FILE_CHARS = 1500  # condensed content of an API helper under src/lib/api/ (signatures and types)
+SUMMARY_ERROR_CHARS = 200
+SUMMARY_MAX_CHARS = 6000  # the POC's own comment says 6000 even though its code trimmed to 2500
+SUMMARY_PINNED_PREFIXES = ("CREATED", "UPDATED", "ERROR")
 TRUNCATED_RESPONSE_TEXT = (
     "The CODE response reached its output limit before the implementation was complete. "
     "No incomplete tool calls were executed and no files were written from it. "
@@ -53,11 +59,125 @@ def clean_assistant_content(content):
     return [block for block in content if _get_value(block, "type") in {"text", "tool_use"}]
 
 
+def _condense(text, limit):
+    """Drop blank lines and trailing spaces, then clip. Never emits a blank line (blocks are blank-line separated)."""
+    lines = [line.rstrip() for line in str(text).splitlines() if line.strip()]
+    return "\n".join(lines)[:limit]
+
+
+def _result_payload(result):
+    """Decode a tool_result's JSON envelope; return (success_data, error_text, is_cached_reference)."""
+    content = _get_value(result, "content", "")
+    try:
+        envelope = json.loads(content) if isinstance(content, str) else content
+    except ValueError:
+        return content, None, False
+    if isinstance(envelope, dict) and "success" in envelope:
+        if envelope["success"]:
+            return envelope.get("data"), None, bool(envelope.get("cached"))
+        return None, envelope.get("error", "tool failed"), False
+    return envelope, None, False
+
+
+def _summary_limit(tool_name, path):
+    if tool_name == "read_file" and path.startswith("src/lib/api/"):
+        return SUMMARY_API_FILE_CHARS
+    return SUMMARY_FILE_CHARS
+
+
+def _file_stamp(arguments):
+    """(mtime_ns, size) of the file a read targets, or None when it cannot be determined."""
+    if not isinstance(arguments, dict):
+        return None
+    try:
+        stat = _path(arguments.get("project"), arguments.get("relative_path"))[1].stat()
+    except Exception:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+def _in_conversation(messages, pending_results, tool_use_id):
+    """True when the tool_result with this id is still part of the request Claude will receive."""
+    for message in [*messages, {"content": pending_results}]:
+        content = message["content"]
+        if isinstance(content, list) and any(
+            _get_value(item, "type") == "tool_result" and _get_value(item, "tool_use_id") == tool_use_id
+            for item in content
+        ):
+            return True
+    return False
+
+
+def _summary_holds_full_file(progress_summary, tool_name, arguments, data):
+    """True when the retained summary contains this file's complete (unclipped) condensed content."""
+    path = str(arguments.get("relative_path") or ".")
+    if len(_condense(data, 10**9)) > _summary_limit(tool_name, path):
+        return False
+    return _summary_block(tool_name, arguments, data, None) in progress_summary
+
+
+def _cached_read_reply(entry, stamp, messages, pending_results, progress_summary, tool_name, arguments):
+    """A short reply for a repeated file read, or None when a fresh read is required.
+
+    Reuse requires the file to be unchanged and its full content to still reach Claude, either as the
+    original tool_result still in the conversation or complete inside the compaction summary.
+    """
+    if entry["stamp"] != stamp:
+        return None  # the file changed (or cannot be checked now but could before): read it again
+    if _in_conversation(messages, pending_results, entry["tool_use_id"]):
+        note = "Already read earlier and unchanged; its full content is in that earlier tool result."
+    elif _summary_holds_full_file(progress_summary, tool_name, arguments, entry["result"].get("data")):
+        note = "Already read earlier and unchanged; its full content is in the PROGRESS SUMMARY above."
+    else:
+        return None  # the content was compacted away or clipped: do not pretend it is still available
+    return {"success": True, "cached": True, "data": f"[Cached read] {note} Do not read it again."}
+
+
+def _summary_block(tool_name, arguments, data, error):
+    """One compact, self-describing summary block for a completed tool call (first line is its identity)."""
+    arguments = arguments if isinstance(arguments, dict) else {}
+    path = str(arguments.get("relative_path") or ".")
+    if error is not None:
+        return f"ERROR {tool_name} {path}\n{_condense(error, SUMMARY_ERROR_CHARS)}"
+    if tool_name == "create_file":
+        return f"CREATED {path}"
+    if tool_name == "update_file":
+        return f"UPDATED {path}"
+    if tool_name == "read_file":
+        return f"FILE {path}\n{_condense(data, _summary_limit(tool_name, path))}"
+    if tool_name == "read_file_range":
+        span = f"{arguments.get('start_line')}-{arguments.get('end_line')}"
+        return f"FILE {path} lines {span}\n{_condense(data, _summary_limit(tool_name, path))}"
+    if tool_name in {"search_files", "search_content"}:
+        return f"{tool_name.upper()} {arguments.get('query')!r} in {path}\n{_condense(data, SUMMARY_RESULT_CHARS)}"
+    if tool_name == "list_files":
+        return f"DIR {path}\n{_condense(data, SUMMARY_RESULT_CHARS)}"
+    if tool_name == "inspect_path":
+        return f"PATH {path}\n{_condense(json.dumps(data, default=str), SUMMARY_RESULT_CHARS)}"
+    return f"{tool_name} {path}\n{_condense(json.dumps(data, default=str), SUMMARY_RESULT_CHARS)}"
+
+
+def _merge_summary(existing, new_blocks, limit=SUMMARY_MAX_CHARS):
+    """Add blocks to the summary: a repeated item replaces its older copy; the oldest whole blocks go first."""
+    blocks = [block for block in existing.split("\n\n") if block.strip()]
+    for block in new_blocks:
+        header = block.split("\n", 1)[0]
+        blocks = [item for item in blocks if item.split("\n", 1)[0] != header]
+        blocks.append(block)
+    while len(blocks) > 1 and len("\n\n".join(blocks)) > limit:
+        # Prefer dropping exploration output over the record of writes and errors.
+        index = next((i for i, item in enumerate(blocks) if not item.startswith(SUMMARY_PINNED_PREFIXES)), 0)
+        blocks.pop(index)
+    return "\n\n".join(blocks)[-limit:]
+
+
 def compact_conversation(messages, original_prompt, progress_summary, keep_recent_cycles=1):
     """Summarize older completed tool cycles; keep the original request and the latest cycle.
 
     A cycle is one assistant tool_use message followed by its user tool_result message.
     Whole cycles are either summarized or kept, so tool_use/tool_result pairs never split.
+    Summaries keep condensed file contents (API contracts, usage examples), search hits and
+    directory listings, not just file names, so Claude does not need to re-read them.
     """
     conversation = messages[1:]
     if len(conversation) % 2 != 0:
@@ -68,67 +188,30 @@ def compact_conversation(messages, original_prompt, progress_summary, keep_recen
     old_cycles = cycles[:-keep_recent_cycles]
     recent_cycles = cycles[-keep_recent_cycles:]
 
-    verified_helpers = []
-    verified_responses = []
-    inspected_paths = []
-    created_paths = []
-    remaining_tasks = []
-
-    def clip(value, limit=SUMMARY_RESULT_CHARS):
-        return str(value).replace("\n", " ").strip()[:limit]
-
+    new_blocks = []
     for assistant_message, user_message in old_cycles:
-        tool_names = {}
+        tool_calls = {}
         for block in assistant_message["content"]:
             if _get_value(block, "type") == "tool_use":
-                tool_names[_get_value(block, "id")] = (_get_value(block, "name"), _get_value(block, "input", {}))
+                tool_calls[_get_value(block, "id")] = (_get_value(block, "name"), _get_value(block, "input", {}))
         for result in user_message["content"]:
-            tool_info = tool_names.get(_get_value(result, "tool_use_id"))
+            tool_info = tool_calls.get(_get_value(result, "tool_use_id"))
             if not tool_info:
                 continue
-            tool_name, arguments = tool_info
-            if _get_value(result, "is_error", False):
-                remaining_tasks.append(f"{tool_name}: {clip(_get_value(result, 'content', 'tool failed'))}")
-                continue
-            path = arguments.get("relative_path") if isinstance(arguments, dict) else None
-            if path:
-                inspected_paths.append(str(path))
-            output = _get_value(result, "content", "")
-            if tool_name == "create_file" and isinstance(arguments, dict):
-                created_paths.append(str(arguments.get("relative_path", "")))
-            if tool_name == "read_file" and isinstance(path, str) and path.startswith("src/lib/api/"):
-                exports = [
-                    line.strip() for line in str(output).splitlines() if re.search(r"\bexport\b|\bfunction\b", line)
-                ]
-                if exports:
-                    verified_helpers.append(f"{path}: {clip(' '.join(exports))}")
-                response_lines = [
-                    line.strip()
-                    for line in str(output).splitlines()
-                    if re.search(r"response|return|data|fields", line, re.IGNORECASE)
-                ]
-                if response_lines:
-                    verified_responses.append(f"{path}: {clip(' '.join(response_lines))}")
-    sections = []
-    if verified_helpers:
-        sections.append("VERIFIED API HELPERS:\n" + "\n".join(dict.fromkeys(verified_helpers)))
-    if verified_responses:
-        sections.append("VERIFIED RESPONSE DETAILS:\n" + "\n".join(dict.fromkeys(verified_responses)))
-    if inspected_paths:
-        sections.append("INSPECTED PATHS:\n" + "\n".join(dict.fromkeys(inspected_paths)))
-    if created_paths:
-        sections.append("CREATED FILES:\n" + "\n".join(dict.fromkeys(created_paths)))
-    if remaining_tasks:
-        sections.append("REMAINING TASKS / ERRORS:\n" + "\n".join(dict.fromkeys(remaining_tasks)))
-    if sections:
-        progress_summary += "\n\n" + "\n\n".join(sections)
-    progress_summary = progress_summary[-SUMMARY_MAX_CHARS:]
+            data, error, cached_reference = _result_payload(result)
+            if cached_reference:
+                continue  # a pointer to content summarized elsewhere; it must not overwrite that summary
+            if _get_value(result, "is_error", False) and error is None:
+                error = data if data else "tool failed"
+            new_blocks.append(_summary_block(tool_info[0], tool_info[1], data, error))
+    progress_summary = _merge_summary(progress_summary, new_blocks)
 
     updated_prompt = original_prompt
     if progress_summary:
         updated_prompt += (
-            "\n\nPROGRESS SUMMARY FROM EARLIER STEPS:\nUse this information to avoid repeating completed exploration.\n"
-            + progress_summary
+            "\n\nPROGRESS SUMMARY FROM EARLIER STEPS:\n"
+            "Use this information to avoid repeating completed exploration. File contents are condensed "
+            "(long files are clipped); re-read a file only if a detail you need is missing.\n" + progress_summary
         )
     updated_messages = [{"role": "user", "content": updated_prompt}]
     for assistant_message, user_message in recent_cycles:
@@ -172,10 +255,7 @@ class CodeAgent:
         return CODE_TOOLS
 
     def _complete_creation(self, created_files):
-        """Build the final CREATE response locally, or return (None, 0) if the feature is incomplete.
-
-        Mirrors the POC's build_creation_response. Returns (text, extra_tool_calls).
-        """
+        """Build the final CREATE response locally, or return None if the feature is incomplete."""
         paths = [path.replace("\\", "/") for project, path in created_files if project == "frontend"]
         pages = [
             parts
@@ -186,16 +266,14 @@ class CodeAgent:
             and parts[-1] == "page.tsx"
         ]
         if not pages:
-            return None, 0
+            return None
         feature_folder = pages[0][2]
         component_prefix = f"src/components/{feature_folder}/"
         components = [p for p in paths if p.startswith(component_prefix) and p.endswith((".tsx", ".jsx"))]
-        extra_calls = 0
         created = list(paths)
         if not components:
             # Do not report completion until the matching component exists.
-            return None, 0
-        route_folder = feature_folder
+            return None
         route = "/" + "/".join(pages[0][2:-1])
         frontend_root = _root("frontend")
         expected_page = frontend_root / "/".join(pages[0])
@@ -204,8 +282,8 @@ class CodeAgent:
             logger.warning(
                 "CODE creation completion check failed | page=%s | component=%s", expected_page, expected_component
             )
-            return None, extra_calls
-        feature_name = re.sub(r"[^a-zA-Z0-9]+", " ", route_folder.removeprefix("ai_generated_")).strip().title()
+            return None
+        feature_name = re.sub(r"[^a-zA-Z0-9]+", " ", feature_folder.removeprefix("ai_generated_")).strip().title()
         base_url = getattr(settings, "AI_FRONTEND_URL", "http://localhost:3000").rstrip("/")
         lines = [
             "Page generated successfully!",
@@ -216,7 +294,7 @@ class CodeAgent:
         ]
         lines += [f"- {path}" for path in created]
         lines += ["", f"[Open {feature_name}]({base_url}{route})"]
-        return "\n".join(lines), extra_calls
+        return "\n".join(lines)
 
     def respond(self, message):
         if not isinstance(message, str) or not message.strip():
@@ -241,7 +319,7 @@ class CodeAgent:
         logger.info("CODE Agent started | task_type=%s", task_type)
         record_activity(stage="code", message="CODE Agent started", status="running")
         for iteration in range(MAX_TOOL_CALLS + 1):
-            tools = self._tools_for_phase(iteration, calls - uncounted_calls, read_only_calls)
+            tools = self._tools_for_phase(iteration, calls, read_only_calls)
             allowed_tools = {tool["name"] for tool in tools}
             response = self.claude_client.send_message(
                 messages=messages,
@@ -273,6 +351,11 @@ class CodeAgent:
                     }
                 elif calls >= MAX_TOOL_CALLS:
                     result = {"success": False, "error": "CODE tool-call limit reached."}
+                elif block.name in UNCOUNTED_READ_TOOLS and uncounted_calls >= MAX_UNCOUNTED_TOOL_CALLS:
+                    result = {
+                        "success": False,
+                        "error": "Path-check limit reached. Use the information already collected.",
+                    }
                 elif (
                     block.name in READ_ONLY_TOOLS
                     and block.name not in UNCOUNTED_READ_TOOLS
@@ -289,9 +372,19 @@ class CodeAgent:
                     logger.info("CODE tool execution started | tool=%s", block.name)
                     record_activity(stage="code_tool", message=f"CODE tool {block.name} started", status="running")
                     cache_key = (block.name, json.dumps(block.input, sort_keys=True, default=str))
-                    if block.name in READ_ONLY_TOOLS and cache_key in read_cache:
+                    entry = read_cache.get(cache_key) if block.name in READ_ONLY_TOOLS else None
+                    stamp = _file_stamp(block.input) if block.name in FILE_READ_TOOLS else None
+                    cache_hit = False
+                    if entry is not None and block.name in FILE_READ_TOOLS:
+                        result = _cached_read_reply(
+                            entry, stamp, messages, results, progress_summary, block.name, block.input
+                        )
+                        cache_hit = result is not None
+                    elif entry is not None:
+                        result = entry["result"]
+                        cache_hit = True
+                    if cache_hit:
                         logger.info("Using cached CODE tool result | tool=%s", block.name)
-                        result = read_cache[cache_key]
                     else:
                         try:
                             result = {"success": True, "data": self.tool_executor(block.name, block.input)}
@@ -338,7 +431,7 @@ class CodeAgent:
                         message=f"CODE tool {block.name} {'completed' if result['success'] else 'failed'}",
                         status="completed" if result["success"] else "failed",
                     )
-                    if not (block.name in READ_ONLY_TOOLS and cache_key in read_cache):
+                    if not cache_hit:
                         if block.name in UNCOUNTED_READ_TOOLS:
                             uncounted_calls += 1
                         else:
@@ -346,7 +439,8 @@ class CodeAgent:
                     if result["success"] and block.name in READ_ONLY_TOOLS:
                         if block.name not in UNCOUNTED_READ_TOOLS:
                             read_only_calls += 1
-                        read_cache[cache_key] = result
+                        if not cache_hit:
+                            read_cache[cache_key] = {"result": result, "tool_use_id": block.id, "stamp": stamp}
                     elif result["success"] and block.name == "create_file":
                         created_files.append((block.input.get("project"), block.input.get("relative_path", "")))
                 results.append(
@@ -362,10 +456,10 @@ class CodeAgent:
                 and all(block.name == "create_file" for block in blocks)
                 and all(not item["is_error"] for item in results)
             ):
-                text, extra_calls = self._complete_creation(created_files)
+                text = self._complete_creation(created_files)
                 if text:
                     logger.info("CODE creation completed locally; skipping final Claude call")
-                    return self._result(text, calls + extra_calls)
+                    return self._result(text, calls)
             messages.append({"role": "user", "content": results})
             messages, progress_summary = compact_conversation(messages, original_prompt, progress_summary)
         raise RuntimeError("CODE tool-call limit reached before a final response.")

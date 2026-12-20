@@ -27,38 +27,11 @@ from .serializers import AiRequestSerializer, ApiKeyConfigurationSerializer, Api
 from .write.candidate_selection import CandidateSelectionState
 from .write.confirmation_state import ConfirmationState
 from .write.executor import cancel_confirmed, execute_confirmed
+from .write.frontend_actions import frontend_action
 from .write.intent_dispatcher import dispatch_write_intent
 from .write.previews import _active_bounds, prepare_link_preview
 
 logger = logging.getLogger(__name__)
-
-
-def _frontend_action(action):
-    """Translate the durable confirmation record to the POC/frontend shape."""
-    if not action:
-        return None
-    payload = action.get("payload") or {}
-    result = {
-        "action_id": action.get("confirmation_id"),
-        "project_id": payload.get("project_id"),
-        "action_kind": action.get("action_kind"),
-    }
-    for key in (
-        "object_id",
-        "object_ids",
-        "object_1_id",
-        "object_1_start",
-        "object_1_end",
-        "object_2_id",
-        "object_2_start",
-        "object_2_end",
-        "gap_count",
-        "gaps",
-        "scope",
-    ):
-        if key in payload:
-            result[key] = payload[key]
-    return result
 
 
 def _response_text(payload):
@@ -187,7 +160,7 @@ def request_assistant(request):
                 "usage": result.get("usage") or get_usage(),
                 "candidate_selection": result.get("candidate_selection"),
                 "conversation_id": conversation_id,
-                "action": _frontend_action(result.get("action")),
+                "action": frontend_action(result.get("action")),
                 "activity_logs": get_activity(),
             }
         )
@@ -301,7 +274,7 @@ def select_link_candidate(request):
                 "success": True,
                 "action_type": "confirmation_required",
                 "response": response,
-                "action": _frontend_action(action),
+                "action": frontend_action(action),
             }
         )
     except ValidationError as error:

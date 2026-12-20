@@ -8,14 +8,14 @@ from src.ai_assistant.tools import data_service_adapters as adapters
 
 class DataServiceAdapterTests(SimpleTestCase):
     @patch("src.ai_assistant.tools.data_service_adapters.validate_project_context")
-    @patch("src.ai_assistant.tools.data_service_adapters.UniqueIdsService.fetch")
-    def test_object_count_uses_unique_ids_service(self, fetch, context):
-        fetch.return_value = {"project_id": 7, "objects": [{"object_id": 1}, {"object_id": 2}]}
+    @patch("src.ai_assistant.tools.data_service_adapters.UniqueIdsService.count")
+    def test_object_count_uses_unique_ids_service(self, count, context):
+        count.return_value = 2
 
         result = adapters.get_project_object_count(project_id=7)
 
         self.assertEqual(result["object_count"], 2)
-        fetch.assert_called_once_with(project_id=7)
+        count.assert_called_once_with(project_id=7)
         context.assert_called_once_with(7)
 
     @patch("src.ai_assistant.tools.data_service_adapters.validate_project_context")

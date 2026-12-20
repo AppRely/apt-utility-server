@@ -1,4 +1,5 @@
 import logging
+import os
 from pathlib import Path
 
 from django.conf import settings
@@ -10,7 +11,21 @@ class CodeToolValidationError(ValueError):
     """Expected, safe-to-report CODE tool input validation failure."""
 
 
-BLOCKED_PARTS = {".git", "node_modules", "venv", ".venv", "__pycache__", ".next"}
+BLOCKED_PARTS = {
+    ".git",
+    "node_modules",
+    "venv",
+    ".venv",
+    "__pycache__",
+    ".next",
+    # Package-manager stores, caches and data directories: never useful to Claude and very large.
+    ".pnpm-store",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    "htmlcov",
+    "db-data",
+}
 TEXT_EXTENSIONS = {
     ".py",
     ".ts",
@@ -26,7 +41,15 @@ TEXT_EXTENSIONS = {
     ".yml",
     ".yaml",
     ".toml",
+    ".mjs",
+    ".cjs",
 }
+GENERATED_PREFIX = "ai_generated_"
+FRONTEND_WRITE_EXTENSIONS = {".tsx", ".ts", ".jsx", ".js", ".css"}
+BACKEND_WRITE_EXTENSIONS = {".py"}
+# Backend locations Django or tooling loads automatically; generated files must never land here.
+BACKEND_AUTOLOAD_PARTS = {"migrations", "management", "templatetags", "tests", "config", "ai_assistant"}
+MAX_WRITE_CHARS = 60_000
 MAX_FILE_SIZE = 100_000
 MAX_FILE_CHARS = 12_000
 MAX_LIST_ITEMS = 60
@@ -199,6 +222,66 @@ def _allowed(path):
     )
 
 
+def _require_text_file(path):
+    if path.suffix.lower() not in TEXT_EXTENSIONS:
+        raise CodeToolValidationError("Unsupported file type. Only text and source files can be read.")
+
+
+def _iter_search_files(directory):
+    """Yield candidate files, pruning blocked directories instead of walking into them."""
+    for current, directories, files in os.walk(directory):
+        directories[:] = sorted(
+            item
+            for item in directories
+            if item not in BLOCKED_PARTS and item != ".env" and not item.startswith(".env.")
+        )
+        for file_name in sorted(files):
+            path = Path(current) / file_name
+            if path.is_symlink() or not _allowed(path):
+                continue
+            yield path
+
+
+def _validate_create_path(project, relative):
+    """Allow creation only inside dedicated ai_generated_* feature locations."""
+    if not relative:
+        raise CodeToolValidationError("A file path is required.")
+    directories, file_name = relative[:-1], relative[-1]
+    suffix = Path(file_name).suffix.lower()
+    in_generated_directory = any(part.startswith(GENERATED_PREFIX) for part in directories)
+    if project == "frontend":
+        is_route_page = (
+            len(relative) >= 4
+            and relative[:2] == ("src", "app")
+            and relative[2].startswith(GENERATED_PREFIX)
+            and file_name == "page.tsx"
+        )
+        allowed = relative[0] == "src" and (
+            is_route_page
+            or (
+                in_generated_directory
+                and file_name.startswith(GENERATED_PREFIX)
+                and suffix in FRONTEND_WRITE_EXTENSIONS
+            )
+        )
+    elif project == "backend":
+        allowed = (
+            relative[0] == "src"
+            and in_generated_directory
+            and file_name.startswith(GENERATED_PREFIX)
+            and suffix in BACKEND_WRITE_EXTENSIONS
+            and not any(part in BACKEND_AUTOLOAD_PARTS for part in directories)
+        )
+    else:
+        allowed = False
+    if not allowed:
+        raise CodeToolValidationError(
+            "Only AI-generated feature files may be created: frontend src/app/ai_generated_<feature>/page.tsx, "
+            "or files named ai_generated_* inside an ai_generated_<feature> folder under src/ "
+            "(backend: .py files outside migrations, management, tests and config)."
+        )
+
+
 def execute_code_tool(name, arguments):
     project = arguments.get("project")
     content = None
@@ -206,6 +289,8 @@ def execute_code_tool(name, arguments):
         content = arguments.get("content")
         if not isinstance(content, str):
             raise CodeToolValidationError(f"{name} requires a string content argument.")
+        if len(content) > MAX_WRITE_CHARS:
+            raise CodeToolValidationError(f"{name} content is too large (limit {MAX_WRITE_CHARS} characters).")
     root, target = _path(project, arguments.get("relative_path", "."))
     if name == "inspect_path":
         relative = str(target.relative_to(root)) or "."
@@ -237,50 +322,65 @@ def execute_code_tool(name, arguments):
         if not query:
             raise CodeToolValidationError("Search query cannot be empty.")
         matches = []
-        for path in target.rglob("*") if target.is_dir() else []:
-            if len(matches) >= MAX_SEARCH_RESULTS or not path.is_file() or not _allowed(path):
+        examined = 0
+        capped = False
+        for path in _iter_search_files(target) if target.is_dir() else ():
+            try:
+                if name == "search_content" and (
+                    path.suffix.lower() not in TEXT_EXTENSIONS or path.stat().st_size > MAX_FILE_SIZE
+                ):
+                    continue
+                examined += 1
+                if examined > MAX_SEARCH_FILES:
+                    capped = True
+                    break
+                if name == "search_files":
+                    if query in path.name.lower():
+                        matches.append(f"FILE: {path.relative_to(root)}")
+                else:
+                    for number, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                        if query in line.lower():
+                            matches.append(
+                                f"{path.relative_to(root)}: line {number}: {line.strip()[:MAX_SEARCH_SNIPPET_CHARS]}"
+                            )
+                            break
+            except OSError:
                 continue
-            if name == "search_files" and query in path.name.lower():
-                matches.append(f"FILE: {path.relative_to(root)}")
-            elif (
-                name == "search_content"
-                and path.suffix.lower() in TEXT_EXTENSIONS
-                and path.stat().st_size <= MAX_FILE_SIZE
-            ):
-                for number, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
-                    if query in line.lower():
-                        matches.append(
-                            f"{path.relative_to(root)}: line {number}: {line.strip()[:MAX_SEARCH_SNIPPET_CHARS]}"
-                        )
-                        break
+            if len(matches) >= MAX_SEARCH_RESULTS:
+                break
+        if capped:
+            matches.append(
+                f"[Search stopped after {MAX_SEARCH_FILES} files; narrow relative_path for complete results.]"
+            )
         return "\n".join(matches) or f"No matches found for '{query}'."
     if name == "read_file":
         if not target.is_file() or target.stat().st_size > MAX_FILE_SIZE:
             raise CodeToolValidationError("File not found or too large. Use a verified project-relative file path.")
-        return target.read_text(encoding="utf-8")[:MAX_FILE_CHARS]
+        _require_text_file(target)
+        content = target.read_text(encoding="utf-8", errors="replace")
+        if len(content) > MAX_FILE_CHARS:
+            content = (
+                content[:MAX_FILE_CHARS]
+                + "\n\n[File content truncated. Use read_file_range to inspect specific sections.]"
+            )
+        return content
     if name == "read_file_range":
         start, end = arguments["start_line"], arguments["end_line"]
         if not target.is_file() or start < 1 or end < start or end - start > 300:
             raise CodeToolValidationError("Invalid file or line range.")
-        return "\n".join(
-            f"{n}: {line}"
-            for n, line in enumerate(target.read_text(encoding="utf-8").splitlines()[start - 1 : end], start)
-        )
+        _require_text_file(target)
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        return "\n".join(f"{n}: {line}" for n, line in enumerate(lines[start - 1 : end], start))
     if name == "create_file":
         relative = target.relative_to(root).parts
-        allowed_page = (
-            project == "frontend"
-            and target.name == "page.tsx"
-            and len(relative) >= 3
-            and relative[:2] == ("src", "app")
-            and relative[2].startswith("ai_generated_")
-        )
-        if not allowed_page and not target.name.startswith("ai_generated_"):
-            raise CodeToolValidationError("Only AI-generated feature files may be created.")
-        if target.exists():
-            raise CodeToolValidationError("File already exists.")
+        _validate_create_path(project, relative)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
+        try:
+            # Exclusive creation: the filesystem, not a prior exists() check, guarantees no overwrite.
+            with open(target, "x", encoding="utf-8") as stream:
+                stream.write(content)
+        except FileExistsError:
+            raise CodeToolValidationError("File already exists.") from None
         return f"Created file: {target}"
     if name == "update_file":
         relative = target.relative_to(root).parts

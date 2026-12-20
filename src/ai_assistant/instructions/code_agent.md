@@ -40,6 +40,9 @@ IMPORTANT SAFETY RULES:
    - Create supporting components in:
      src/components/ai_generated_<feature_name>/
    - Supporting component filenames must start with ai_generated_.
+   - create_file only accepts: src/app/ai_generated_<feature>/page.tsx, or a file whose name starts
+     with ai_generated_ inside an ai_generated_<feature> folder under src/ (.tsx, .ts, .jsx, .js, .css
+     for the frontend). Anything else is rejected and stops the run.
 
 6. Follow the existing framework, coding conventions,
    TypeScript patterns, and UI design.
@@ -80,7 +83,8 @@ GENERATED PAGE CREATION AND RECOVERY:
   updated.
 
 MANDATORY FRONTEND API AND PROJECT-MAP PLANNING:
-- Before creating a frontend page, read and consult project_map.md.
+- Before creating a frontend page, consult the PROJECT MAP included in this prompt. It is already
+  provided; do not try to read project_map.md with a tool.
 - Identify the correct page and component directories from the project map.
 - Locate the existing API helper using search_files and search_content.
 - Read the actual helper file and verify its exported function names, parameters, and response structure.
@@ -154,7 +158,8 @@ STEP 2 - INSPECT:
 - Do not inspect the same file more than once.
 - Do not search for alternative APIs if the identified API satisfies the requirement.
 - If the API response structure is already clear, do not inspect additional files.
-- Maximum inspection budget: 5 successful read-only tool calls.
+- Maximum inspection budget: 5 successful search/read tool calls (inspect_path and list_files
+  are cheap path checks and do not use this budget).
 - Once sufficient information is available, immediately proceed to implementation.
 
 STEP 3 - IMPLEMENT:
@@ -170,7 +175,7 @@ STEP 3 - IMPLEMENT:
 STEP 4 - VERIFY:
 - Confirm that every expected file was successfully created.
 - Check the returned file paths and creation results.
-- If possible, inspect the newly created files.
+- Do not re-read files you just created; the create_file results are the verification.
 - Do not claim that the application works unless it was tested.
 - Do not modify original files to fix errors.
 
@@ -213,7 +218,8 @@ TOOL USAGE RULES:
 - Use create_file for CREATE and update_file for MODIFY as soon as sufficient information is available.
 - Do not spend the entire tool budget on exploration.
 
-RESPONSE FORMAT:
+RESPONSE FORMAT (used for MODIFY tasks and incomplete runs; the application writes the
+success message itself when a CREATE task finishes):
 
 Implemented [feature name].
 

@@ -8,7 +8,6 @@ from pathlib import Path
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
-DEFAULT_MODEL = "claude-sonnet-4-5"
 _MODEL_CACHE_TTL = 300
 _model_cache = None
 
@@ -21,19 +20,57 @@ def mask_key(value):
     return f"{value[:7]}••••{value[-4:]}" if len(value) >= 12 else "••••"
 
 
-def get_configured_key_and_model():
-    return os.getenv("ANTHROPIC_API_KEY", "").strip(), os.getenv("CLAUDE_MODEL", "").strip()
-
-
 def _env_path():
     return Path(settings.ROOT_DIR) / ".env"
 
 
+_MANAGED_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_MODEL")
+_env_cache = {"signature": None, "values": {}}
+
+
+def _parse_env_value(raw):
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    return value
+
+
+def _file_values():
+    """Managed settings currently present in .env, re-read only when the file changes.
+
+    Each Gunicorn worker has its own os.environ, so a save handled by one worker never reaches the
+    others. .env is shared, so every worker reads it (cached by inode, mtime and size) instead.
+    """
+    try:
+        stat = _env_path().stat()
+        signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        if _env_cache["signature"] != signature:
+            values = {}
+            for line in _env_path().read_text(encoding="utf-8").splitlines():
+                for name in _MANAGED_KEYS:
+                    if line.startswith(f"{name}="):
+                        values[name] = _parse_env_value(line[len(name) + 1 :])
+            _env_cache.update(signature=signature, values=values)
+        return _env_cache["values"]
+    except (OSError, UnicodeDecodeError):
+        return {}
+
+
+def get_configured_key_and_model():
+    """Current key and model: .env wins when it defines them (an empty value means removed)."""
+    values = _file_values()
+    api_key, model = (values[name] if name in values else os.getenv(name, "") for name in _MANAGED_KEYS)
+    return api_key.strip(), model.strip()
+
+
 def _read_env_lines():
     try:
-        return _env_path().read_text(encoding="utf-8").splitlines(keepends=True)
+        lines = _env_path().read_text(encoding="utf-8").splitlines(keepends=True)
     except FileNotFoundError:
         return []
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"  # so appended entries never merge into the last existing line
+    return lines
 
 
 def _target_owner(path, existing_stat):
@@ -118,7 +155,10 @@ def update_model_configuration(model):
 
 
 def remove_configuration():
+    # Blank the values instead of deleting the lines: other workers still hold the startup value in
+    # os.environ, and an explicit empty entry in the shared .env tells them the configuration was removed.
     lines = [line for line in _read_env_lines() if not line.startswith(("ANTHROPIC_API_KEY=", "CLAUDE_MODEL="))]
+    lines += ["ANTHROPIC_API_KEY=\n", "CLAUDE_MODEL=\n"]
     _write_env_values(lines)
     os.environ.pop("ANTHROPIC_API_KEY", None)
     os.environ.pop("CLAUDE_MODEL", None)
