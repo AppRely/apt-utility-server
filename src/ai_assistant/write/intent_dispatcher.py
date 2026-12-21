@@ -21,6 +21,7 @@ def dispatch_write_intent(*, message, project_id, request_id, conversation_id, u
     if parsed_link_object_ids is not None:
         record_activity(stage="link_preview", message="Link preview started", status="running")
         if project_id is None:
+            record_activity(stage="link_preview", message="Link preview failed", status="failed")
             return Response(
                 {
                     "success": False,
@@ -122,6 +123,7 @@ def dispatch_write_intent(*, message, project_id, request_id, conversation_id, u
         return None
     record_activity(stage="interpolation_preview", message="Interpolation preview started", status="running")
     if project_id is None:
+        record_activity(stage="interpolation_preview", message="Interpolation preview failed", status="failed")
         return Response(
             {
                 "success": False,

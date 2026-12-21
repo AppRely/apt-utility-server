@@ -75,6 +75,7 @@ class ClaudeClient:
             record_activity(stage="claude", message=f"Claude {purpose.lower()} request started", status="running")
             response = self._get_client().messages.create(**request)
         except anthropic.APIError as error:
+            record_activity(stage="claude", message=f"Claude {purpose.lower()} request failed", status="failed")
             logger.error(
                 "Claude request failed | purpose=%s | error_type=%s",
                 purpose,

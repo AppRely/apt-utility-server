@@ -1,14 +1,19 @@
+import json
 import logging
+from contextlib import suppress
+from queue import Empty, Full, Queue
+from threading import Event, Thread
 from uuid import uuid4
 
 from django.conf import settings
-from drf_yasg.utils import swagger_auto_schema
+from django.db import close_old_connections
+from django.http import StreamingHttpResponse
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from .activity import get_activity, record_activity, reset_activity, start_activity
+from .activity import finalize_activity, record_activity, reset_activity, start_activity
 from .agents.chat_agent import ChatAgent
 from .agents.router import RequestRouter
 from .claude.configuration import (
@@ -56,10 +61,7 @@ def status(request):
     )
 
 
-@swagger_auto_schema(method="post", request_body=AiRequestSerializer)
-@api_view(["POST"])
-@permission_classes([AllowAny])
-def request_assistant(request):
+def _process_ai_request(request, activity_queue=None, cancel_event=None):
     serializer = AiRequestSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     if not settings.AI_ENABLED:
@@ -74,7 +76,7 @@ def request_assistant(request):
             }
         )
     usage_token = start_usage_tracking()
-    activity_token = start_activity()
+    activity_token = start_activity(activity_queue, cancel_event)
     try:
         request_id = str(uuid4())
         record_activity(stage="request", message="AI request received", status="completed")
@@ -96,8 +98,15 @@ def request_assistant(request):
             usage=get_usage,
         )
         if deterministic_response is not None:
-            record_activity(stage="request", message="AI request completed", status="completed")
-            deterministic_response.data["activity_logs"] = get_activity()
+            deterministic_ok = bool(deterministic_response.data.get("success"))
+            record_activity(
+                stage="request",
+                message="AI request completed" if deterministic_ok else "AI request failed",
+                status="completed" if deterministic_ok else "failed",
+            )
+            deterministic_response.data["activity_logs"] = finalize_activity(
+                "completed" if deterministic_ok else "failed"
+            )
             return deterministic_response
         simple_response = ChatAgent.simple_response(message)
         if simple_response is not None:
@@ -125,7 +134,7 @@ def request_assistant(request):
                     "candidate_selection": None,
                     "conversation_id": conversation_id,
                     "action": None,
-                    "activity_logs": get_activity(),
+                    "activity_logs": finalize_activity("completed"),
                 }
             )
         result = RequestRouter().route(
@@ -161,18 +170,62 @@ def request_assistant(request):
                 "candidate_selection": result.get("candidate_selection"),
                 "conversation_id": conversation_id,
                 "action": frontend_action(result.get("action")),
-                "activity_logs": get_activity(),
+                "activity_logs": finalize_activity("completed"),
                 "preview_url": result.get("preview_url"),
                 "preview_title": result.get("preview_title"),
             }
         )
     except Exception as error:
         record_activity(stage="request", message="AI request failed", status="failed")
+        finalize_activity("failed")
         logger.exception("AI request failed | request_id=%s | error_type=%s", request_id, type(error).__name__)
         raise
     finally:
         reset_activity(activity_token)
         reset_usage(usage_token)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def request_assistant(request):
+    events = Queue(maxsize=100)
+    cancel_event = Event()
+    sentinel = object()
+
+    def worker():
+        try:
+            close_old_connections()
+            response = _process_ai_request(request, events, cancel_event)
+            events.put(("final", response.data, response.status_code))
+        except Exception:
+            events.put(("error", {"success": False, "response": "The AI request could not be completed safely."}, 500))
+        finally:
+            close_old_connections()
+            with suppress(Full):
+                events.put_nowait(("done", sentinel, None))
+
+    Thread(target=worker, name="ai-request", daemon=True).start()
+
+    def stream():
+        yield ": connected\n\n"
+        try:
+            while True:
+                try:
+                    kind, payload, _status = events.get(timeout=30)
+                except Empty:
+                    continue
+                if kind == "done":
+                    return
+                name = "activity" if kind == "activity" else "final" if kind == "final" else "error"
+                yield f"event: {name}\ndata: {json.dumps(payload, default=str)}\n\n"
+        except GeneratorExit:
+            cancel_event.set()
+            raise
+
+    response = StreamingHttpResponse(stream(), content_type="text/event-stream")
+    response["Cache-Control"] = "no-cache"
+    response["X-Accel-Buffering"] = "no"
+    return response
 
 
 @api_view(["POST"])
