@@ -6,6 +6,43 @@ from .models import ActivityLog, FrameObject, ObjectTrack, OperationSnapshot, Pr
 from .services.undo_redo_service import UndoRedoService
 
 
+class TestTrajectoryAnalysisAPIs(APITestCase):
+    def setUp(self):
+        self.project = Project.objects.create(project_name="Analysis")
+        self.frames = {n: VideoFrame.objects.create(project_id=self.project, frame_no=n) for n in range(8)}
+
+    def add(self, frame, object_id, point):
+        FrameObject.objects.create(frame=self.frames[frame], object_id=object_id, coordinates=[point])
+
+    def test_project_gaps_summary_and_truncation(self):
+        self.add(0, 0, [0, 0]); self.add(3, 0, [3, 0])
+        self.add(0, 1, [0, 0]); self.add(2, 1, [2, 0])
+        response = self.client.get(f"/api/v1/videos/{self.project.pk}/trajectory-gaps/project/?limit=1")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        data = response.data["data"]
+        self.assertEqual(data["total_objects"], 2)
+        self.assertEqual(data["objects_with_gaps"], 2)
+        self.assertEqual(data["returned_count"], 1)
+        self.assertTrue(data["truncated"])
+        self.assertEqual(data["objects"][0]["total_missing_frames"], 2)
+
+    def test_next_link_boundaries_and_zero_object_id(self):
+        self.add(0, 0, [0, 0]); self.add(5, 2, [100, 0]); self.add(6, 2, [100, 1]); self.add(4, 3, [101, 0])
+        response = self.client.get(f"/api/v1/videos/{self.project.pk}/next-link-candidates/?object_id=0&max_distance=100")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        candidates = response.data["data"]["candidates"]
+        self.assertEqual([item["object_id"] for item in candidates], [3, 2])
+        self.assertEqual(len([item for item in candidates if item["object_id"] == 2]), 1)
+
+    def test_next_link_empty_result_and_invalid_object(self):
+        self.add(0, 0, [0, 0])
+        response = self.client.get(f"/api/v1/videos/{self.project.pk}/next-link-candidates/?object_id=0")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["data"]["candidates"], [])
+        response = self.client.get(f"/api/v1/videos/{self.project.pk}/next-link-candidates/?object_id=9")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
 class TestInterpolateAllTrajectoriesAPI(APITestCase):
     """Tests bulk gap interpolation across active trajectories and Undo/Redo."""
 

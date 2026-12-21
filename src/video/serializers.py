@@ -27,6 +27,8 @@ from .services.next_break_service import NextBreakService
 from .services.trajectory_matching_service import TrajectoryMatchingService
 from .services.trajectory_clip_suggestion_service import TrajectoryClipSuggestionService
 from .services.trajectory_gap_service import TrajectoryGapService
+from .services.project_trajectory_gap_service import ProjectTrajectoryGapService
+from .services.next_link_candidate_service import NextLinkCandidateService
 from .services.trajectory_length_service import TrajectoryLengthService
 
 # =============================
@@ -1841,6 +1843,37 @@ class TrajectoryGapResponseSerializer(serializers.Serializer):
     object_id = serializers.IntegerField()
     largest_gap = TrajectoryGapSerializer(allow_null=True)
     gaps = TrajectoryGapSerializer(many=True)
+
+
+class ProjectTrajectoryGapRequestSerializer(serializers.Serializer):
+    min_gap = serializers.IntegerField(required=False, default=TrajectoryGapService.DEFAULT_MIN_GAP, min_value=2)
+    limit = serializers.IntegerField(required=False, default=20, min_value=1, max_value=100)
+
+    def validate(self, data):
+        if not Project.objects.filter(project_id=self.context["project_id"]).exists():
+            raise serializers.ValidationError({"project_id": "Invalid project_id."})
+        return data
+
+    def get_data(self):
+        return ProjectTrajectoryGapService.find(project_id=self.context["project_id"], **self.validated_data)
+
+
+class NextLinkCandidateRequestSerializer(serializers.Serializer):
+    object_id = serializers.IntegerField(min_value=0)
+    frame_window = serializers.IntegerField(required=False, default=NextLinkCandidateService.DEFAULT_FRAME_WINDOW, min_value=1, max_value=100)
+    max_distance = serializers.FloatField(required=False, default=NextLinkCandidateService.DEFAULT_MAX_DISTANCE, min_value=0, max_value=10000)
+    limit = serializers.IntegerField(required=False, default=NextLinkCandidateService.DEFAULT_LIMIT, min_value=1, max_value=100)
+
+    def validate(self, data):
+        project_id = self.context["project_id"]
+        if not Project.objects.filter(project_id=project_id).exists():
+            raise serializers.ValidationError({"project_id": "Invalid project_id."})
+        if not FrameObject.objects.filter(frame__project_id_id=project_id, object_id=data["object_id"], is_active=True).exists():
+            raise serializers.ValidationError({"object_id": "Object has no active trajectory data."})
+        return data
+
+    def get_data(self):
+        return NextLinkCandidateService.find(project_id=self.context["project_id"], **self.validated_data)
 
 
 class TrajectoryLengthRequestSerializer(serializers.Serializer):
