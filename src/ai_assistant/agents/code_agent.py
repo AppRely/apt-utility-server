@@ -235,8 +235,12 @@ class CodeAgent:
         ).strip()
 
     @staticmethod
-    def _result(text, calls):
-        return {"agent": "CODE", "text": text, "tool_calls": calls, "usage": get_usage()}
+    def _result(text, calls, *, preview_url=None, preview_title=None):
+        result = {"agent": "CODE", "text": text, "tool_calls": calls, "usage": get_usage()}
+        if preview_url:
+            result["preview_url"] = preview_url
+            result["preview_title"] = preview_title
+        return result
 
     @staticmethod
     def _tools_for_phase(iteration, counted_calls, read_only_calls):
@@ -294,7 +298,11 @@ class CodeAgent:
         ]
         lines += [f"- {path}" for path in created]
         lines += ["", f"[Open {feature_name}]({base_url}{route})"]
-        return "\n".join(lines)
+        return {
+            "text": "\n".join(lines),
+            "preview_url": f"{base_url}{route}",
+            "preview_title": feature_name,
+        }
 
     def respond(self, message):
         if not isinstance(message, str) or not message.strip():
@@ -456,10 +464,15 @@ class CodeAgent:
                 and all(block.name == "create_file" for block in blocks)
                 and all(not item["is_error"] for item in results)
             ):
-                text = self._complete_creation(created_files)
-                if text:
+                completion = self._complete_creation(created_files)
+                if completion:
                     logger.info("CODE creation completed locally; skipping final Claude call")
-                    return self._result(text, calls)
+                    return self._result(
+                        completion["text"],
+                        calls,
+                        preview_url=completion["preview_url"],
+                        preview_title=completion["preview_title"],
+                    )
             messages.append({"role": "user", "content": results})
             messages, progress_summary = compact_conversation(messages, original_prompt, progress_summary)
         raise RuntimeError("CODE tool-call limit reached before a final response.")

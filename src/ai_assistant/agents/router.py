@@ -129,6 +129,8 @@ class RequestRouter:
                     "response": result["text"],
                     "usage": result.get("usage"),
                     "tool_calls": result.get("tool_calls", 0),
+                    "preview_url": result.get("preview_url"),
+                    "preview_title": result.get("preview_title"),
                 }
             return {
                 "category": category,

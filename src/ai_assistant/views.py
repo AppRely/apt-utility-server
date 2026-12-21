@@ -162,6 +162,8 @@ def request_assistant(request):
                 "conversation_id": conversation_id,
                 "action": frontend_action(result.get("action")),
                 "activity_logs": get_activity(),
+                "preview_url": result.get("preview_url"),
+                "preview_title": result.get("preview_title"),
             }
         )
     except Exception as error:
