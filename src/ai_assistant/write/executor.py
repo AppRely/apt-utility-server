@@ -1,10 +1,17 @@
 import logging
+import os
+import tempfile
 import time
 
 from django.utils import timezone
 
 from src.ai_assistant.context.project_context import validate_project_context
 from src.ai_assistant.models import WriteExecution
+from src.ai_assistant.tools.code_tools import (
+    _require_non_empty_content,
+    _text_sha256,
+    validate_existing_update_target,
+)
 from src.ai_assistant.tools.data_service_adapters import get_unique_ids
 from src.ai_assistant.write.confirmation_state import ConfirmationState, ConfirmationStateError
 from src.ai_assistant.write.interpolation_adapter import verify_selected_interpolation_result
@@ -15,7 +22,7 @@ from src.video.services.trajectory_gap_service import TrajectoryGapService
 from src.video.services.trajectory_interpolation_service import TrajectoryInterpolationService
 
 logger = logging.getLogger(__name__)
-SUPPORTED_OPERATIONS = {"link", "overlap", "bulk_link", "interpolation"}
+SUPPORTED_OPERATIONS = {"link", "overlap", "bulk_link", "interpolation", "code_update"}
 
 
 class WriteExecutionError(RuntimeError):
@@ -145,6 +152,37 @@ def _verify_interpolation(payload, result):
     return {"verified": not remaining and not zero_selected, "remaining_gaps": remaining, "service_result": result}
 
 
+def _execute_and_verify_code_update(payload):
+    """Atomically apply a confirmed existing-file update after verifying no concurrent drift."""
+    project = payload.get("project")
+    relative_path = payload.get("relative_path")
+    new_content = payload.get("new_content")
+    expected_sha256 = payload.get("expected_sha256")
+    _require_non_empty_content("code_update", new_content)
+    _, target, _ = validate_existing_update_target(project, relative_path)
+    current_content = target.read_text(encoding="utf-8", errors="replace")
+    if _text_sha256(current_content) != expected_sha256:
+        raise WriteExecutionError("Target file changed after preview; please propose the update again.")
+
+    original_mode = target.stat().st_mode & 0o777
+    fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(new_content)
+        os.chmod(temporary, original_mode)
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+    written = target.read_text(encoding="utf-8", errors="replace")
+    verified = _text_sha256(written) == _text_sha256(new_content)
+    return (
+        {"project": project, "relative_path": relative_path, "updated": True},
+        {"verified": verified, "relative_path": relative_path},
+    )
+
+
 def execute_confirmed(confirmation_id, *, state=None):
     state = state or ConfirmationState()
     started = time.monotonic()
@@ -215,7 +253,8 @@ def execute_confirmed(confirmation_id, *, state=None):
     try:
         if operation not in SUPPORTED_OPERATIONS:
             raise WriteExecutionError("Unsupported confirmed operation.")
-        validate_project_context(payload.get("project_id"))
+        if operation != "code_update":
+            validate_project_context(payload.get("project_id"))
         if operation == "interpolation" and payload.get("object_ids"):
             requested = set(payload["object_ids"])
             actual = set(
@@ -232,6 +271,10 @@ def execute_confirmed(confirmation_id, *, state=None):
             result = LinkObjectService.execute(**payload)
             mutation_started = True
             verification = _verify_link(payload, result)
+        elif operation == "code_update":
+            logger.info("Code update execution started | confirmation_id=%s", confirmation_id)
+            result, verification = _execute_and_verify_code_update(payload)
+            mutation_started = True
         else:
             logger.info("Interpolation execution started | confirmation_id=%s", confirmation_id)
             result = TrajectoryInterpolationService.interpolate_all(

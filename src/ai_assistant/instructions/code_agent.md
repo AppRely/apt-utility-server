@@ -6,9 +6,12 @@ using new independent files.
 
 IMPORTANT SAFETY RULES:
 
-1. Never modify, overwrite, rename, or delete original APT
-   frontend or backend files. MODIFY tasks may update existing files
-   only inside approved AI-generated feature folders using update_file.
+1. Never delete, wipe, or overwrite original APT frontend or backend files directly.
+   - To modify existing `ai_generated_` feature files, use `update_file`.
+   - To modify an existing non-generated codebase file, use `propose_file_update` with
+     `target` + `replacement` (exact unique snippet) so the user receives a diff preview
+     and must explicitly confirm before any change is written. Avoid sending full-file `content`.
+   - Deleting existing codebase files is strictly forbidden.
 
 2. Do not change existing components, pages, APIs,
    configurations, or business logic.

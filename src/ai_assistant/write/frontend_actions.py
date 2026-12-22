@@ -10,6 +10,10 @@ _PAYLOAD_KEYS = (
     "gap_count",
     "gaps",
     "scope",
+    "project",
+    "relative_path",
+    "summary",
+    "diff_preview",
 )
 
 
