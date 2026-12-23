@@ -10,17 +10,22 @@ from src.ai_assistant.claude.client import ClaudeClient
 from src.ai_assistant.claude.token_tracking import get_usage
 from src.ai_assistant.instructions import load_instruction
 from src.ai_assistant.tools.code_tools import CODE_TOOLS, CodeToolValidationError, _path, _root, execute_code_tool
+from src.ai_assistant.write.confirmation_state import ConfirmationState
+from src.ai_assistant.write.previews import prepare_code_update_preview
+from src.ai_assistant.write.response_formats import format_code_update_preview
 
 logger = logging.getLogger(__name__)
 CODE_AGENT_INSTRUCTIONS = (
     load_instruction("code_agent.md")
     + "\n\nPROJECT MAP (already provided here; use it for frontend exploration and do not try to read it with tools):\n"
     + load_instruction("project_map.md")
+    + "\n\nBACKEND PROJECT MAP (already provided here; use it for backend exploration):\n"
+    + load_instruction("backend_project_map.md")
 )
 MAX_TOOL_CALLS = 8
 MAX_READ_ONLY_TOOL_CALLS = 5
 READ_ONLY_TOOLS = {"inspect_path", "list_files", "search_files", "search_content", "read_file", "read_file_range"}
-WRITE_TOOLS = {"create_file", "update_file"}
+WRITE_TOOLS = {"create_file", "update_file", "propose_file_update"}
 FILE_READ_TOOLS = {"read_file", "read_file_range"}
 # Cheap path checks: they use neither MAX_TOOL_CALLS nor the exploration budget; MAX_UNCOUNTED_TOOL_CALLS bounds them.
 UNCOUNTED_READ_TOOLS = {"inspect_path", "list_files"}
@@ -38,10 +43,34 @@ TRUNCATED_RESPONSE_TEXT = (
 )
 
 
+def _is_destructive_delete_request(user_request):
+    """Block requests asking to delete/wipe existing codebase files while allowing UI feature prompts."""
+    text = user_request.strip()
+    has_file_target = bool(
+        re.search(
+            r"\b(?:file|files|code|codebase|repo|repository|folder|directory|module)\b"
+            r"|\.(?:py|tsx?|jsx?|css|scss|html|json|md)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+    has_delete_verb = bool(re.search(r"\b(?:delete|remove|erase|wipe|drop)\b", text, re.IGNORECASE))
+    return has_delete_verb and has_file_target
+
+
 def classify_code_task(user_request):
     """Classify edit-oriented requests without an additional model call (POC behavior)."""
     if re.search(
-        r"\b(modif(?:y|ying|ied)|update|fix|bug|existing|change|correct|repair)\b", user_request, re.IGNORECASE
+        r"\b(modif(?:y|ying|ied)|update|fix|bug|existing|change|correct|repair|edit|rename|refactor|"
+        r"replace|insert|append|patch|comment|docstring)\b",
+        user_request,
+        re.IGNORECASE,
+    ):
+        return "MODIFY"
+    if re.search(
+        r"\badd\b.*\b(?:in|to|into|above|below|on)\b.*\.(?:tsx?|jsx?|py|css|scss|json|md)\b",
+        user_request,
+        re.IGNORECASE,
     ):
         return "MODIFY"
     return "CREATE"
@@ -235,11 +264,13 @@ class CodeAgent:
         ).strip()
 
     @staticmethod
-    def _result(text, calls, *, preview_url=None, preview_title=None):
+    def _result(text, calls, *, preview_url=None, preview_title=None, action=None):
         result = {"agent": "CODE", "text": text, "tool_calls": calls, "usage": get_usage()}
         if preview_url:
             result["preview_url"] = preview_url
             result["preview_title"] = preview_title
+        if action is not None:
+            result["action"] = action
         return result
 
     @staticmethod
@@ -307,10 +338,19 @@ class CodeAgent:
     def respond(self, message):
         if not isinstance(message, str) or not message.strip():
             raise ValueError("message must not be empty")
+        if _is_destructive_delete_request(message):
+            logger.warning("Blocked destructive CODE delete request")
+            return self._result(
+                "Deleting existing codebase files is strictly prohibited. "
+                "I can inspect code, create new ai_generated_ features, or propose confirmed updates.",
+                0,
+            )
         task_type = classify_code_task(message)
         task_guidance = (
-            "\n\nTASK TYPE: MODIFY. Locate and inspect the existing generated feature and its dependencies. "
-            "Use update_file for the smallest necessary edits; do not create a new route or feature."
+            "\n\nTASK TYPE: MODIFY. Locate and inspect the target file and its dependencies. "
+            "Use update_file only for existing ai_generated_ files; for any other existing codebase file, "
+            "call propose_file_update with target + replacement (exact unique snippet) so the user can "
+            "review and confirm the diff without regenerating the whole file."
             if task_type == "MODIFY"
             else "\n\nTASK TYPE: CREATE. Create the new generated route page and required generated components "
             "with create_file."
@@ -324,6 +364,7 @@ class CodeAgent:
         read_cache = {}
         repeated_failures = {}
         created_files = []
+        staged_code_update = None
         logger.info("CODE Agent started | task_type=%s", task_type)
         record_activity(stage="code", message="CODE Agent started", status="running")
         for iteration in range(MAX_TOOL_CALLS + 1):
@@ -344,6 +385,8 @@ class CodeAgent:
                 text = self._text(response)
                 if not text:
                     raise RuntimeError("Claude returned an empty CODE response.")
+                if staged_code_update is not None:
+                    return self._finalize_staged_code_update(staged_code_update, calls)
                 return self._result(text, calls)
             messages.append({"role": "assistant", "content": clean_assistant_content(response.content)})
             results = []
@@ -393,9 +436,31 @@ class CodeAgent:
                         cache_hit = True
                     if cache_hit:
                         logger.info("Using cached CODE tool result | tool=%s", block.name)
+                    elif block.name == "propose_file_update" and staged_code_update is not None:
+                        result = {
+                            "success": False,
+                            "error": "Only one existing-file update can be proposed per request.",
+                        }
                     else:
                         try:
-                            result = {"success": True, "data": self.tool_executor(block.name, block.input)}
+                            tool_output = self.tool_executor(block.name, block.input)
+                            if (
+                                block.name == "propose_file_update"
+                                and isinstance(tool_output, dict)
+                                and tool_output.get("staged")
+                            ):
+                                staged_code_update = tool_output
+                                result = {
+                                    "success": True,
+                                    "data": {
+                                        "staged": True,
+                                        "project": tool_output["project"],
+                                        "relative_path": tool_output["relative_path"],
+                                        "summary": tool_output["summary"],
+                                    },
+                                }
+                            else:
+                                result = {"success": True, "data": tool_output}
                         except CodeToolValidationError as error:
                             logger.warning("CODE tool validation failed | tool=%s | error=%s", block.name, error)
                             if block.name in WRITE_TOOLS:
@@ -459,6 +524,9 @@ class CodeAgent:
                         "is_error": not result["success"],
                     }
                 )
+            if staged_code_update is not None and all(not item["is_error"] for item in results):
+                logger.info("CODE update staged locally; skipping final Claude call")
+                return self._finalize_staged_code_update(staged_code_update, calls)
             if (
                 task_type == "CREATE"
                 and all(block.name == "create_file" for block in blocks)
@@ -476,6 +544,19 @@ class CodeAgent:
             messages.append({"role": "user", "content": results})
             messages, progress_summary = compact_conversation(messages, original_prompt, progress_summary)
         raise RuntimeError("CODE tool-call limit reached before a final response.")
+
+    def _finalize_staged_code_update(self, staged_code_update, calls):
+        """Persist confirmation state and return the diff preview without an extra model round-trip."""
+        preview = prepare_code_update_preview(
+            project=staged_code_update["project"],
+            relative_path=staged_code_update["relative_path"],
+            new_content=staged_code_update["new_content"],
+            expected_sha256=staged_code_update["expected_sha256"],
+            diff_preview=staged_code_update["diff_preview"],
+            summary=staged_code_update["summary"],
+        )
+        action = ConfirmationState().create(preview)
+        return self._result(format_code_update_preview(preview), calls, action=action)
 
     @staticmethod
     def _write_failure_text(block, error, created_files):

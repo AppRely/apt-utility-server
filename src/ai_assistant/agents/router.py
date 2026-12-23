@@ -131,6 +131,7 @@ class RequestRouter:
                     "tool_calls": result.get("tool_calls", 0),
                     "preview_url": result.get("preview_url"),
                     "preview_title": result.get("preview_title"),
+                    "action": result.get("action"),
                 }
             return {
                 "category": category,
