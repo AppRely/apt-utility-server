@@ -40,3 +40,38 @@ def link_object_ids(message):
     if bare_match:
         return int(bare_match.group(1)), int(bare_match.group(2))
     return None
+
+
+def object_operation(message):
+    """Parse explicit object edits; return None for conversational mentions."""
+    m = message.lower()
+    op = next((x for x in ("swap", "break", "delete", "clip") if re.search(rf"\b{x}\b", m)), None)
+    if not op:
+        return None
+    ids = re.findall(r"\bobject(?:\s+id)?\s*[:#=]?\s*(\d+)\b", message, re.I)
+    ids = [int(x) for x in ids]
+    if op == "swap" and len(ids) >= 2:
+        frame = re.search(r"(?:from|at|starting(?:\s+from)?)\s+frame\s+(\d+)", m)
+        return op, {"object_1_id": ids[0], "object_2_id": ids[1], "current_frame": int(frame.group(1)) if frame else 0}
+    if op == "swap":
+        # Accept: "swap object id 0 and 2", "swap objects 0 and 2".
+        bare = re.search(r"\bswap\s+(?:the\s+)?objects?\s*(?:ids?)?\s*[:#=]?\s*(\d+)\s+(?:and|with)\s+(\d+)", m)
+        if bare:
+            frame = re.search(r"(?:from|at|starting(?:\s+from)?)\s+frame\s+(\d+)", m)
+            return op, {
+                "object_1_id": int(bare.group(1)),
+                "object_2_id": int(bare.group(2)),
+                "current_frame": int(frame.group(1)) if frame else 0,
+            }
+    if op in ("clip", "delete") and ids:
+        frame = re.search(r"(?:from|between)\s+(\d+)\s+(?:to|through|and)\s+(\d+)", m)
+        if frame:
+            return op, {"object_id": ids[0], "start_frame": int(frame.group(1)), "end_frame": int(frame.group(2))}
+        if op == "delete":
+            return op, {"object_id": ids[0]}
+    if op == "break" and ids:
+        frame = re.search(r"(?:at|on|from)\s+(?:frame\s+)?(\d+)", m)
+        if frame:
+            kind = "before" if "before" in m else "after"
+            return op, {"object_id": ids[0], "break_frame": int(frame.group(1)), "break_type": kind}
+    return None

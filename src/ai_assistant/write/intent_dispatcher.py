@@ -8,7 +8,8 @@ from src.ai_assistant.activity import record_activity
 
 from .confirmation_state import ConfirmationState
 from .frontend_actions import frontend_action
-from .intent_detection import is_gap_request, link_object_ids, requested_object_id
+from .intent_detection import is_gap_request, link_object_ids, object_operation, requested_object_id
+from .object_tools import break_object, clip_object, delete_object, swap_object
 from .previews import _active_bounds, prepare_interpolation_preview, prepare_link_preview
 from .response_formats import format_interpolation_preview
 
@@ -17,6 +18,52 @@ logger = logging.getLogger(__name__)
 
 def dispatch_write_intent(*, message, project_id, request_id, conversation_id, usage):
     """Return a response for deterministic write intent, or None for normal routing."""
+    parsed_object_operation = object_operation(message)
+    if parsed_object_operation:
+        operation, args = parsed_object_operation
+        if project_id is None:
+            return Response(
+                {
+                    "success": False,
+                    "response": "Please provide a project ID.",
+                    "request_id": request_id,
+                    "usage": usage(),
+                    "conversation_id": conversation_id,
+                },
+                status=400,
+            )
+        try:
+            if operation == "delete" and "start_frame" not in args:
+                args["start_frame"], args["end_frame"] = _active_bounds(project_id, args["object_id"])
+            result = {"swap": swap_object, "break": break_object, "delete": delete_object, "clip": clip_object}[
+                operation
+            ](project_id=project_id, **args)
+            return Response(
+                {
+                    "success": True,
+                    "agent": "DATA",
+                    "response": f"{operation.capitalize()} completed successfully.",
+                    "action_type": f"{operation}_result",
+                    "result": result,
+                    "request_id": request_id,
+                    "execution_log": [{"step": operation, "status": "completed", "agent": "DATA"}],
+                    "usage": usage(),
+                    "conversation_id": conversation_id,
+                }
+            )
+        except (ValidationError, ValueError, TypeError) as error:
+            return Response(
+                {
+                    "success": False,
+                    "agent": "DATA",
+                    "response": f"The {operation} could not be completed: {error}",
+                    "request_id": request_id,
+                    "usage": usage(),
+                    "conversation_id": conversation_id,
+                },
+                status=400,
+            )
+
     parsed_link_object_ids = link_object_ids(message)
     if parsed_link_object_ids is not None:
         record_activity(stage="link_preview", message="Link preview started", status="running")
