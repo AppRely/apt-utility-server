@@ -280,21 +280,16 @@ class CodeAgent:
 
     @staticmethod
     def _tools_for_phase(iteration, counted_calls, read_only_calls, task_type="CREATE"):
-        """Exploration tools until the read-only budget is spent, then write tools (plus file reads for MODIFY).
-
-        The tools list is never empty: the history can contain tool_use/tool_result blocks,
-        and the Messages API requires tools to be defined in that case.
-        """
+        """Keep the full tool list constant for MODIFY (preserves prompt cache); narrow CREATE on write phase."""
+        if task_type == "MODIFY":
+            return CODE_TOOLS
         implementation_phase = (
             iteration >= MAX_TOOL_CALLS - 1
             or counted_calls >= MAX_TOOL_CALLS - 3
             or read_only_calls >= MAX_READ_ONLY_TOOL_CALLS
         )
         if implementation_phase:
-            allowed = set(WRITE_TOOLS)
-            if task_type == "MODIFY":
-                allowed |= FILE_READ_TOOLS | {"search_content"}
-            return [tool for tool in CODE_TOOLS if tool["name"] in allowed]
+            return [tool for tool in CODE_TOOLS if tool["name"] in WRITE_TOOLS]
         return CODE_TOOLS
 
     def _complete_creation(self, created_files):

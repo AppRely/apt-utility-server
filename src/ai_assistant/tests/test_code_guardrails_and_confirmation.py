@@ -350,3 +350,21 @@ class CodeGuardrailsAndConfirmationTests(SimpleTestCase):
         )
         self.assertNotIn("cache_control", kwargs["tools"][0])
         self.assertEqual(kwargs["tools"][1]["cache_control"], {"type": "ephemeral"})
+
+    @override_settings(AI_ENABLED=True, AI_CODE_AGENT_ENABLED=True)
+    def test_router_fast_path_skips_claude_for_explicit_file_edit(self):
+        claude = MagicMock()
+        code_agent = MagicMock()
+        code_agent.safe_respond.return_value = {"agent": "CODE", "text": "Staged diff", "tool_calls": 2}
+        router = RequestRouter(claude_client=claude, code_agent=code_agent)
+
+        result = router.route("Change the Delete button color in Sidebar.tsx to yellow")
+
+        claude.send_message.assert_not_called()
+        code_agent.safe_respond.assert_called_once()
+        self.assertEqual(result["category"], "CODE")
+
+    def test_modify_phase_keeps_full_tool_list_constant_for_cache_stability(self):
+        early_tools = [t["name"] for t in CodeAgent._tools_for_phase(0, 0, 0, task_type="MODIFY")]
+        late_tools = [t["name"] for t in CodeAgent._tools_for_phase(10, 10, 10, task_type="MODIFY")]
+        self.assertEqual(early_tools, late_tools)

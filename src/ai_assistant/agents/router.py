@@ -1,4 +1,5 @@
 import logging
+import re
 
 from django.conf import settings
 
@@ -15,6 +16,19 @@ logger = logging.getLogger(__name__)
 VALID_CATEGORIES = {"CHAT", "DATA", "CODE", "BOTH", "CLARIFY"}
 
 ROUTER_SYSTEM_PROMPT = load_instruction("router.md")
+_EXPLICIT_CODE_FILE_RE = re.compile(
+    r"(?:\bsrc/[\w./-]+|\b[\w-]+\.(?:tsx?|jsx?|py|css|scss)\b)",
+    re.IGNORECASE,
+)
+_DATA_DOMAIN_RE = re.compile(
+    r"\b(?:trajectory|trajectories|missing\s+frames?|frame\s+\d+|object\s+\d+|confusion|project\s+\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_explicit_code_request(user_message):
+    """True when the prompt clearly targets a source file and has no DATA-domain ambiguity."""
+    return bool(_EXPLICIT_CODE_FILE_RE.search(user_message) and not _DATA_DOMAIN_RE.search(user_message))
 
 
 class RequestRouter:
@@ -68,20 +82,27 @@ class RequestRouter:
                 "usage": None,
             }
 
-        response = self.claude_client.send_message(
-            messages=[
-                {
-                    "role": "user",
-                    "content": self._context(user_message.strip(), project_id, conversation_history, pending_context),
-                }
-            ],
-            system_prompt=ROUTER_SYSTEM_PROMPT,
-            max_tokens=settings.AI_ROUTER_MAX_TOKENS,
-            purpose="ROUTER",
-        )
-        category = self._category(response)
-        record_activity(stage="router", message=f"Router selected {category}", status="completed")
-        logger.info("AI router classified request | category=%s", category)
+        if settings.AI_CODE_AGENT_ENABLED and not pending_context and _is_explicit_code_request(user_message):
+            category = "CODE"
+            record_activity(stage="router", message="Router fast-path selected CODE", status="completed")
+            logger.info("AI router fast-path classified request | category=CODE")
+        else:
+            response = self.claude_client.send_message(
+                messages=[
+                    {
+                        "role": "user",
+                        "content": self._context(
+                            user_message.strip(), project_id, conversation_history, pending_context
+                        ),
+                    }
+                ],
+                system_prompt=ROUTER_SYSTEM_PROMPT,
+                max_tokens=settings.AI_ROUTER_MAX_TOKENS,
+                purpose="ROUTER",
+            )
+            category = self._category(response)
+            record_activity(stage="router", message=f"Router selected {category}", status="completed")
+            logger.info("AI router classified request | category=%s", category)
 
         if category == "CHAT":
             chat_result = self.chat_agent.respond(
