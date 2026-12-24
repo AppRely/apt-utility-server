@@ -32,6 +32,10 @@ def link_object_ids(message):
     if len(object_matches) == 2:
         return int(object_matches[0]), int(object_matches[1])
 
+    ids_match = re.search(r"\blink\s+object\s+ids?\s*[:=]?\s*(\d+)\s+(?:and|with|,)\s*(\d+)\b", message, re.IGNORECASE)
+    if ids_match:
+        return int(ids_match.group(1)), int(ids_match.group(2))
+
     bare_match = re.search(
         r"\b(?:link|merge)\s+(\d+)\s+(?:and|with|into)\s+(\d+)\b",
         message,
@@ -56,6 +60,8 @@ def object_operation(message):
     if op == "swap":
         # Accept: "swap object id 0 and 2", "swap objects 0 and 2".
         bare = re.search(r"\bswap\s+(?:the\s+)?objects?\s*(?:ids?)?\s*[:#=]?\s*(\d+)\s+(?:and|with)\s+(\d+)", m)
+        if not bare:
+            bare = re.search(r"\bswap\s+object\s+ids?\s*[:#=]?\s*(\d+)\s+(?:and|with)\s+(\d+)", m)
         if bare:
             frame = re.search(r"(?:from|at|starting(?:\s+from)?)\s+frame\s+(\d+)", m)
             return op, {
@@ -74,4 +80,38 @@ def object_operation(message):
         if frame:
             kind = "before" if "before" in m else "after"
             return op, {"object_id": ids[0], "break_frame": int(frame.group(1)), "break_type": kind}
+    return None
+
+
+def quick_action_without_ids(message):
+    lowered = message.lower()
+    if (
+        re.search(r"\b(?:find|show|check)\b.*\bmissing\s+(?:frame|frames|gaps)\b", lowered)
+        and requested_object_id(message) is None
+        and "all objects" not in lowered
+    ):
+        return "missing_frames"
+    if (
+        re.search(r"\blink\s+objects?\b", lowered)
+        and "object id" not in lowered
+        and len(re.findall(r"\bobject(?:\s+id)?\s*[:#=]?\s*\d+\b", message, re.I)) < 2
+    ):
+        return "link_objects"
+    if re.search(r"\btrajectory\s+overview\b", lowered) and requested_object_id(message) is None:
+        return "trajectory_overview"
+    if (
+        re.search(r"\b(?:find|show)\s+(?:link|linking)\s+candidates?\b", lowered)
+        and requested_object_id(message) is None
+    ):
+        return "link_candidates"
+    if re.search(r"\bswap\s+objects?\b", lowered) and not re.search(
+        r"\bobject(?:\s+id)?\s*[:#=]?\s*\d+", message, re.I
+    ):
+        return "swap"
+    if re.search(r"\bbreak\s+(?:an?\s+)?object\b", lowered) and requested_object_id(message) is None:
+        return "break"
+    if re.search(r"\bdelete\s+(?:an?\s+)?object\b", lowered) and requested_object_id(message) is None:
+        return "delete"
+    if re.search(r"\bclip\s+(?:an?\s+)?object\b", lowered) and requested_object_id(message) is None:
+        return "clip"
     return None
