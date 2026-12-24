@@ -1,4 +1,5 @@
 import logging
+from threading import Lock
 
 import anthropic
 from django.conf import settings
@@ -17,6 +18,7 @@ class ClaudeClient:
     def __init__(self, client=None, api_key=None, model=None, timeout=None):
         self._client = client
         self._managed_client = client is None
+        self._client_lock = Lock()
         self._api_key = api_key
         self.model = model if model is not None else (settings.CLAUDE_MODEL if client is not None else None)
         self.timeout = settings.AI_CLAUDE_TIMEOUT if timeout is None else timeout
@@ -24,15 +26,16 @@ class ClaudeClient:
     def _get_client(self):
         if not self._managed_client:
             return self._client
-        self._resolve_configuration()
-        if self._client is None or self._api_key != self._resolved_api_key:
-            self._api_key = self._resolved_api_key
-            self.model = self._resolved_model
-            self._client = anthropic.Anthropic(
-                api_key=self._api_key,
-                timeout=self.timeout,
-            )
-        return self._client
+        with self._client_lock:
+            self._resolve_configuration()
+            if self._client is None or self._api_key != self._resolved_api_key:
+                self._api_key = self._resolved_api_key
+                self.model = self._resolved_model
+                self._client = anthropic.Anthropic(
+                    api_key=self._api_key,
+                    timeout=self.timeout,
+                )
+            return self._client
 
     def _resolve_configuration(self):
         try:
@@ -46,6 +49,20 @@ class ClaudeClient:
         self._resolved_api_key = api_key
         self._resolved_model = model
 
+    @staticmethod
+    def _cached_system(system_prompt):
+        if isinstance(system_prompt, list):
+            return system_prompt
+        return [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
+
+    @staticmethod
+    def _cached_tools(tools):
+        if not tools:
+            return tools
+        cached = [dict(tool) for tool in tools]
+        cached[-1] = {**cached[-1], "cache_control": {"type": "ephemeral"}}
+        return cached
+
     def send_message(self, *, messages, system_prompt, max_tokens=None, purpose="CHAT", tools=None):
         if not messages:
             raise ValueError("messages must not be empty")
@@ -54,18 +71,19 @@ class ClaudeClient:
 
         try:
             if self._managed_client:
-                self._resolve_configuration()
-                request_model = self._resolved_model
+                with self._client_lock:
+                    self._resolve_configuration()
+                    request_model = self._resolved_model
             else:
                 request_model = self.model
             request = {
                 "model": request_model,
                 "max_tokens": max_tokens or settings.AI_MAX_TOKENS,
-                "system": system_prompt,
+                "system": self._cached_system(system_prompt),
                 "messages": messages,
             }
             if tools:
-                request["tools"] = tools
+                request["tools"] = self._cached_tools(tools)
             logger.info(
                 "Claude request started | purpose=%s | model=%s | tool_count=%s",
                 purpose,

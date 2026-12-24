@@ -7,6 +7,7 @@ from django.test import SimpleTestCase, override_settings
 
 from src.ai_assistant.agents.code_agent import CodeAgent, classify_code_task
 from src.ai_assistant.agents.router import RequestRouter
+from src.ai_assistant.claude.client import ClaudeClient
 from src.ai_assistant.tools.code_tools import CodeToolValidationError, execute_code_tool
 from src.ai_assistant.write.executor import cancel_confirmed, execute_confirmed
 from src.ai_assistant.write.previews import prepare_code_update_preview
@@ -59,7 +60,8 @@ class CodeGuardrailsAndConfirmationTests(SimpleTestCase):
                 {
                     "project": "backend",
                     "relative_path": "src/ai_assistant/tools/code_tools.py",
-                    "content": "# modified",
+                    "target": "MAX_FILE_CHARS = 12_000",
+                    "replacement": "MAX_FILE_CHARS = 24_000",
                     "summary": "Modify guardrails",
                 },
             )
@@ -79,7 +81,8 @@ class CodeGuardrailsAndConfirmationTests(SimpleTestCase):
                     {
                         "project": "frontend",
                         "relative_path": "src/components/Sidebar.tsx",
-                        "content": updated,
+                        "target": "<button>Link</button>",
+                        "replacement": "<button>Link Objects</button>",
                         "summary": "Rename Link button to Link Objects",
                     },
                 )
@@ -131,7 +134,8 @@ class CodeGuardrailsAndConfirmationTests(SimpleTestCase):
                     {
                         "project": "frontend",
                         "relative_path": "src/components/Sidebar.tsx",
-                        "content": "const label = 'Merge';\n",
+                        "target": "const label = 'Link';",
+                        "replacement": "const label = 'Merge';",
                         "summary": "Update label",
                     },
                 )
@@ -225,3 +229,124 @@ class CodeGuardrailsAndConfirmationTests(SimpleTestCase):
             "MODIFY",
         )
         self.assertEqual(classify_code_task("Create a new page to list missing frames"), "CREATE")
+
+    def test_propose_file_update_rejects_full_file_content(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            target = root / "src" / "components" / "Sidebar.tsx"
+            target.parent.mkdir(parents=True)
+            target.write_text("const a = 1;\n", encoding="utf-8")
+
+            with override_settings(AI_FRONTEND_PATH=root), self.assertRaises(CodeToolValidationError):
+                execute_code_tool(
+                    "propose_file_update",
+                    {
+                        "project": "frontend",
+                        "relative_path": "src/components/Sidebar.tsx",
+                        "content": "const a = 2;\n",
+                        "summary": "Full content should fail",
+                    },
+                )
+
+    def test_modify_phase_keeps_read_tools_available(self):
+        modify_tools = {t["name"] for t in CodeAgent._tools_for_phase(10, 10, 10, task_type="MODIFY")}
+        create_tools = {t["name"] for t in CodeAgent._tools_for_phase(10, 10, 10, task_type="CREATE")}
+        self.assertIn("read_file", modify_tools)
+        self.assertIn("read_file_range", modify_tools)
+        self.assertIn("search_content", modify_tools)
+        self.assertIn("propose_file_update", modify_tools)
+        self.assertNotIn("read_file", create_tools)
+
+    def test_delete_button_edit_in_existing_file_is_not_blocked_as_file_delete(self):
+        client = MagicMock()
+        client.send_message.return_value = SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="Proposed update.")],
+            stop_reason="end_turn",
+        )
+        agent = CodeAgent(claude_client=client)
+        result = agent.respond("Change the Delete button color in Sidebar.tsx to yellow")
+        client.send_message.assert_called_once()
+        self.assertEqual(result["text"], "Proposed update.")
+
+    def test_search_content_supports_single_file_for_large_files(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            target = root / "src" / "components" / "Sidebar.tsx"
+            target.parent.mkdir(parents=True)
+            lines = [f"const x{i} = {i};" for i in range(500)]
+            lines.append("<Button>Delete</Button>")
+            target.write_text("\n".join(lines), encoding="utf-8")
+
+            with override_settings(AI_FRONTEND_PATH=root):
+                out = execute_code_tool(
+                    "search_content",
+                    {
+                        "project": "frontend",
+                        "relative_path": "src/components/Sidebar.tsx",
+                        "query": "Delete",
+                    },
+                )
+                self.assertIn("around line 501", out)
+                self.assertIn("501: <Button>Delete</Button>", out)
+
+    def test_propose_file_update_allows_large_existing_file_over_60k_chars(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            target = root / "src" / "components" / "Sidebar.tsx"
+            target.parent.mkdir(parents=True)
+            padding = "x" * 65_000
+            target.write_text(f"{padding}\n<Button className='bg-red-500'>Delete</Button>\n", encoding="utf-8")
+
+            with override_settings(AI_FRONTEND_PATH=root):
+                staged = execute_code_tool(
+                    "propose_file_update",
+                    {
+                        "project": "frontend",
+                        "relative_path": "src/components/Sidebar.tsx",
+                        "target": "<Button className='bg-red-500'>Delete</Button>",
+                        "replacement": "<Button className='bg-yellow-500'>Delete</Button>",
+                        "summary": "Change Delete button to yellow",
+                    },
+                )
+                self.assertTrue(staged["staged"])
+                preview = prepare_code_update_preview(
+                    project=staged["project"],
+                    relative_path=staged["relative_path"],
+                    new_content=staged["new_content"],
+                    expected_sha256=staged["expected_sha256"],
+                    diff_preview=staged["diff_preview"],
+                    summary=staged["summary"],
+                )
+                state = MagicMock()
+                state.claim.return_value = {
+                    "confirmation_id": "c-60k",
+                    "action_kind": "code_update",
+                    "payload": preview,
+                }
+                execution_row = MagicMock(status="PENDING")
+                with patch(
+                    "src.ai_assistant.write.executor.WriteExecution.objects.get_or_create",
+                    return_value=(execution_row, False),
+                ):
+                    result = execute_confirmed("c-60k", state=state)
+                self.assertTrue(result["success"])
+                self.assertIn("bg-yellow-500", target.read_text(encoding="utf-8"))
+
+    def test_claude_client_enables_ephemeral_prompt_caching(self):
+        sdk = MagicMock()
+        sdk.messages.create.return_value = SimpleNamespace(content=[], usage=None)
+        client = ClaudeClient(client=sdk, model="claude-sonnet-5-5")
+
+        client.send_message(
+            messages=[{"role": "user", "content": "hi"}],
+            system_prompt="System rules",
+            tools=[{"name": "t1"}, {"name": "t2"}],
+        )
+
+        kwargs = sdk.messages.create.call_args.kwargs
+        self.assertEqual(
+            kwargs["system"],
+            [{"type": "text", "text": "System rules", "cache_control": {"type": "ephemeral"}}],
+        )
+        self.assertNotIn("cache_control", kwargs["tools"][0])
+        self.assertEqual(kwargs["tools"][1]["cache_control"], {"type": "ephemeral"})

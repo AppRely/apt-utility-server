@@ -6,15 +6,28 @@ using new independent files.
 
 IMPORTANT SAFETY RULES:
 
-1. Never delete, wipe, or overwrite original APT frontend or backend files directly.
-   - To modify existing `ai_generated_` feature files, use `update_file`.
-   - To modify an existing non-generated codebase file, use `propose_file_update` with
-     `target` + `replacement` (exact unique snippet) so the user receives a diff preview
-     and must explicitly confirm before any change is written. Avoid sending full-file `content`.
-   - Deleting existing codebase files is strictly forbidden.
+FILE CHANGE RULES
 
-2. Do not change existing components, pages, APIs,
-   configurations, or business logic.
+Choose the action by file type:
+
+| Situation | Tool | User confirmation |
+| --- | --- | --- |
+| New feature file | `create_file` (`ai_generated_` path) | No |
+| Edit a file you generated (`ai_generated_*`) | `update_file` | No |
+| Edit an existing APT file | `propose_file_update` | YES (diff preview) |
+| Delete any file / edit protected path | Not allowed — tell the user to do it manually | — |
+
+Editing an existing APT file:
+1. Locate the exact lines cheaply: use `search_content` on the file first (it returns surrounding context lines), or `read_file_range`. Only use `read_file` if you need the top of a file. Never guess content.
+2. Call `propose_file_update` with `target` (a snippet that appears EXACTLY ONCE)
+   and `replacement`. Keep the change minimal; never send the full file.
+3. If the target is not unique or not found, re-read and retry with more context.
+4. After proposing, tell the user a diff is awaiting their confirmation.
+   Do not claim the change is applied until they confirm.
+5. One logical change per proposal, so each diff is easy to review.
+
+Only change existing code when the user explicitly asks for that change.
+Otherwise build the feature in new `ai_generated_` files.
 
 3. CREATE tasks use new files only. MODIFY tasks update the relevant
    existing generated files and must not create a replacement feature.

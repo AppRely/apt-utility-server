@@ -8,7 +8,6 @@ from django.utils import timezone
 from src.ai_assistant.context.project_context import validate_project_context
 from src.ai_assistant.models import WriteExecution
 from src.ai_assistant.tools.code_tools import (
-    _require_non_empty_content,
     _text_sha256,
     validate_existing_update_target,
 )
@@ -158,7 +157,8 @@ def _execute_and_verify_code_update(payload):
     relative_path = payload.get("relative_path")
     new_content = payload.get("new_content")
     expected_sha256 = payload.get("expected_sha256")
-    _require_non_empty_content("code_update", new_content)
+    if not isinstance(new_content, str) or not new_content.strip():
+        raise WriteExecutionError("code_update cannot write empty content.")
     _, target, _ = validate_existing_update_target(project, relative_path)
     current_content = target.read_text(encoding="utf-8", errors="replace")
     if _text_sha256(current_content) != expected_sha256:

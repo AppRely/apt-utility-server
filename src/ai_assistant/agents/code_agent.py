@@ -44,18 +44,23 @@ TRUNCATED_RESPONSE_TEXT = (
 
 
 def _is_destructive_delete_request(user_request):
-    """Block requests asking to delete/wipe existing codebase files while allowing UI feature prompts."""
-    text = user_request.strip()
-    has_file_target = bool(
+    """Block requests asking to delete/wipe existing codebase files while allowing UI Delete-button prompts."""
+    cleaned = re.sub(
+        r"\b(?:bulk\s+)?delete\s+(?:button|btn|icon|option|action|feature|modal|dialog|ui)\b",
+        "",
+        user_request.strip(),
+        flags=re.IGNORECASE,
+    )
+    return bool(
         re.search(
-            r"\b(?:file|files|code|codebase|repo|repository|folder|directory|module)\b"
-            r"|\.(?:py|tsx?|jsx?|css|scss|html|json|md)\b",
-            text,
+            r"\b(?:delete|remove|erase|wipe|drop)\b"
+            r"(?:\s+(?:the|all|this|that|my|existing|any))*"
+            r"\s+(?:file|files|code|codebase|repo|repository|folder|directory|module|"
+            r"[\w./-]+\.(?:py|tsx?|jsx?|css|scss|html|json|md))\b",
+            cleaned,
             re.IGNORECASE,
         )
     )
-    has_delete_verb = bool(re.search(r"\b(?:delete|remove|erase|wipe|drop)\b", text, re.IGNORECASE))
-    return has_delete_verb and has_file_target
 
 
 def classify_code_task(user_request):
@@ -200,7 +205,7 @@ def _merge_summary(existing, new_blocks, limit=SUMMARY_MAX_CHARS):
     return "\n\n".join(blocks)[-limit:]
 
 
-def compact_conversation(messages, original_prompt, progress_summary, keep_recent_cycles=1):
+def compact_conversation(messages, original_prompt, progress_summary, keep_recent_cycles=3):
     """Summarize older completed tool cycles; keep the original request and the latest cycle.
 
     A cycle is one assistant tool_use message followed by its user tool_result message.
@@ -274,8 +279,8 @@ class CodeAgent:
         return result
 
     @staticmethod
-    def _tools_for_phase(iteration, counted_calls, read_only_calls):
-        """Exploration tools until the read-only budget is spent, then write tools only.
+    def _tools_for_phase(iteration, counted_calls, read_only_calls, task_type="CREATE"):
+        """Exploration tools until the read-only budget is spent, then write tools (plus file reads for MODIFY).
 
         The tools list is never empty: the history can contain tool_use/tool_result blocks,
         and the Messages API requires tools to be defined in that case.
@@ -286,7 +291,10 @@ class CodeAgent:
             or read_only_calls >= MAX_READ_ONLY_TOOL_CALLS
         )
         if implementation_phase:
-            return [tool for tool in CODE_TOOLS if tool["name"] in WRITE_TOOLS]
+            allowed = set(WRITE_TOOLS)
+            if task_type == "MODIFY":
+                allowed |= FILE_READ_TOOLS | {"search_content"}
+            return [tool for tool in CODE_TOOLS if tool["name"] in allowed]
         return CODE_TOOLS
 
     def _complete_creation(self, created_files):
@@ -368,7 +376,7 @@ class CodeAgent:
         logger.info("CODE Agent started | task_type=%s", task_type)
         record_activity(stage="code", message="CODE Agent started", status="running")
         for iteration in range(MAX_TOOL_CALLS + 1):
-            tools = self._tools_for_phase(iteration, calls, read_only_calls)
+            tools = self._tools_for_phase(iteration, calls, read_only_calls, task_type=task_type)
             allowed_tools = {tool["name"] for tool in tools}
             response = self.claude_client.send_message(
                 messages=messages,
@@ -410,6 +418,7 @@ class CodeAgent:
                 elif (
                     block.name in READ_ONLY_TOOLS
                     and block.name not in UNCOUNTED_READ_TOOLS
+                    and not (task_type == "MODIFY" and block.name in (FILE_READ_TOOLS | {"search_content"}))
                     and read_only_calls >= MAX_READ_ONLY_TOOL_CALLS
                 ):
                     result = {

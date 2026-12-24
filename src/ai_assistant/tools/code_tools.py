@@ -199,9 +199,9 @@ CODE_TOOLS = [
     {
         "name": "propose_file_update",
         "description": (
-            "Propose an update to an existing non-generated frontend or backend file. "
+            "Propose a minimal update to an existing non-generated frontend or backend file. "
             "Never writes to disk; stages a diff preview for explicit user confirmation. "
-            "Prefer target + replacement for surgical edits so you do not need the entire file."
+            "Requires target (exact unique snippet) + replacement; full-file content is rejected."
         ),
         "input_schema": {
             "type": "object",
@@ -216,16 +216,12 @@ CODE_TOOLS = [
                     "type": "string",
                     "description": "Replacement text for the target snippet.",
                 },
-                "content": {
-                    "type": "string",
-                    "description": "Full updated file content (fallback only when not using target + replacement).",
-                },
                 "summary": {
                     "type": "string",
                     "description": "Short 1-sentence description of what this edit changes.",
                 },
             },
-            "required": ["project", "relative_path", "summary"],
+            "required": ["project", "relative_path", "target", "replacement", "summary"],
         },
     },
 ]
@@ -377,28 +373,30 @@ def _validate_create_path(project, relative):
 
 
 def _resolve_proposed_content(original, arguments):
-    """Build updated file content from either a targeted snippet replacement or full content."""
-    if "target" in arguments or "replacement" in arguments:
-        target_text = arguments.get("target")
-        replacement_text = arguments.get("replacement")
-        if not isinstance(target_text, str) or not target_text:
-            raise CodeToolValidationError("propose_file_update requires a non-empty target snippet.")
-        if not isinstance(replacement_text, str):
-            raise CodeToolValidationError("propose_file_update requires a string replacement.")
-        occurrences = original.count(target_text)
-        if occurrences == 0:
-            raise CodeToolValidationError("propose_file_update target snippet was not found in the file.")
-        if occurrences > 1:
-            raise CodeToolValidationError(
-                "propose_file_update target snippet matched multiple places; include more surrounding lines."
-            )
-        updated = original.replace(target_text, replacement_text, 1)
-        _require_non_empty_content("propose_file_update", updated)
-        return updated
-
-    content = arguments.get("content")
-    _require_non_empty_content("propose_file_update", content)
-    return content
+    """Build updated file content strictly from a targeted snippet replacement."""
+    if "content" in arguments:
+        raise CodeToolValidationError(
+            "propose_file_update does not accept full-file content; use target and replacement instead."
+        )
+    target_text = arguments.get("target")
+    replacement_text = arguments.get("replacement")
+    if not isinstance(target_text, str) or not target_text:
+        raise CodeToolValidationError("propose_file_update requires a non-empty target snippet.")
+    if not isinstance(replacement_text, str):
+        raise CodeToolValidationError("propose_file_update requires a string replacement.")
+    if len(replacement_text) > MAX_WRITE_CHARS:
+        raise CodeToolValidationError(f"propose_file_update replacement is too large (limit {MAX_WRITE_CHARS} chars).")
+    occurrences = original.count(target_text)
+    if occurrences == 0:
+        raise CodeToolValidationError("propose_file_update target snippet was not found in the file.")
+    if occurrences > 1:
+        raise CodeToolValidationError(
+            "propose_file_update target snippet matched multiple places; include more surrounding lines."
+        )
+    updated = original.replace(target_text, replacement_text, 1)
+    if not updated.strip():
+        raise CodeToolValidationError("propose_file_update cannot produce an empty file.")
+    return updated
 
 
 def execute_code_tool(name, arguments):
@@ -431,7 +429,7 @@ def execute_code_tool(name, arguments):
             or "Directory is empty."
         )
     if name in {"search_files", "search_content"}:
-        if target.exists() and not target.is_dir():
+        if name == "search_files" and target.exists() and not target.is_dir():
             raise CodeToolValidationError(
                 "Search path must be a directory. Use the containing directory, then read the matching file separately."
             )
@@ -441,7 +439,9 @@ def execute_code_tool(name, arguments):
         matches = []
         examined = 0
         capped = False
-        for path in _iter_search_files(target) if target.is_dir() else ():
+        single_file = name == "search_content" and target.is_file()
+        candidates = (target,) if single_file else (_iter_search_files(target) if target.is_dir() else ())
+        for path in candidates:
             try:
                 if name == "search_content" and (
                     path.suffix.lower() not in TEXT_EXTENSIONS or path.stat().st_size > MAX_FILE_SIZE
@@ -455,12 +455,23 @@ def execute_code_tool(name, arguments):
                     if query in path.name.lower():
                         matches.append(f"FILE: {path.relative_to(root)}")
                 else:
-                    for number, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    for number, line in enumerate(lines, 1):
                         if query in line.lower():
-                            matches.append(
-                                f"{path.relative_to(root)}: line {number}: {line.strip()[:MAX_SEARCH_SNIPPET_CHARS]}"
-                            )
-                            break
+                            if single_file:
+                                start_idx = max(0, number - 6)
+                                end_idx = min(len(lines), number + 5)
+                                snippet = "\n".join(
+                                    f"  {n}: {lines[n - 1][:MAX_SEARCH_SNIPPET_CHARS]}"
+                                    for n in range(start_idx + 1, end_idx + 1)
+                                )
+                                matches.append(f"{path.relative_to(root)} (around line {number}):\n{snippet}")
+                                if len(matches) >= 5:
+                                    break
+                            else:
+                                snippet = line.strip()[:MAX_SEARCH_SNIPPET_CHARS]
+                                matches.append(f"{path.relative_to(root)}: line {number}: {snippet}")
+                                break
             except OSError:
                 continue
             if len(matches) >= MAX_SEARCH_RESULTS:
@@ -476,9 +487,12 @@ def execute_code_tool(name, arguments):
         _require_text_file(target)
         content = target.read_text(encoding="utf-8", errors="replace")
         if len(content) > MAX_FILE_CHARS:
+            shown_lines = content[:MAX_FILE_CHARS].count("\n") + 1
+            total_lines = content.count("\n") + 1
             content = (
                 content[:MAX_FILE_CHARS]
-                + "\n\n[File content truncated. Use read_file_range to inspect specific sections.]"
+                + f"\n\n[File content truncated (showing lines 1-{shown_lines} of {total_lines}). "
+                "Use search_content on this file or read_file_range to inspect specific sections.]"
             )
         return content
     if name == "read_file_range":
