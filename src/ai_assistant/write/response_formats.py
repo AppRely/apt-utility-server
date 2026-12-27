@@ -17,13 +17,11 @@ def format_interpolation_preview(preview):
 
 
 def format_code_update_preview(preview):
-    project = preview.get("project", "codebase")
     relative_path = preview.get("relative_path", "")
+    file_name = relative_path.rsplit("/", 1)[-1] or relative_path
     summary = preview.get("summary", "")
-    diff_preview = preview.get("diff_preview", "")
     return (
-        f"Proposed update to existing {project} file `{relative_path}`:\n"
-        f"- Change: {summary}\n\n"
-        f"```diff\n{diff_preview}\n```\n\n"
-        "No files have been modified yet. Do you want to apply this update?"
+        f"Ready to update {file_name}:\n"
+        f"- {summary}\n\n"
+        "No changes have been applied yet. Click Confirm Update to save, or Cancel Update to discard."
     )
