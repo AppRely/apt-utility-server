@@ -55,6 +55,8 @@ from .serializers import (
     TrajectoryClipSuggestionResponseSerializer,
     TrajectoryGapRequestSerializer,
     TrajectoryGapResponseSerializer,
+    ProjectTrajectoryGapRequestSerializer,
+    NextLinkCandidateRequestSerializer,
     TrajectoryLengthRequestSerializer,
     TrajectoryLengthResponseSerializer,
 )
@@ -2228,6 +2230,40 @@ class VideoViewSet(viewsets.ModelViewSet):
             {"status": "success", "data": response_data},
             status=status.HTTP_200_OK,
         )
+
+    @action(detail=True, methods=["get"], url_path="trajectory-gaps/project")
+    def project_trajectory_gaps(self, request, pk=None):
+        serializer = ProjectTrajectoryGapRequestSerializer(data=request.query_params, context={"project_id": pk})
+        serializer.is_valid(raise_exception=True)
+        return Response({"status": "success", "data": serializer.get_data()}, status=status.HTTP_200_OK)
+
+    @swagger_auto_schema(
+        operation_description="Return candidate trajectories that can follow the source object's endpoint.",
+        manual_parameters=[
+            openapi.Parameter(
+                "object_id", openapi.IN_QUERY, type=openapi.TYPE_INTEGER,
+                required=True, description="Source object ID (0 is valid).",
+            ),
+            openapi.Parameter(
+                "frame_window", openapi.IN_QUERY, type=openapi.TYPE_INTEGER,
+                required=False, description="Frames after the source end frame (default: 5).",
+            ),
+            openapi.Parameter(
+                "max_distance", openapi.IN_QUERY, type=openapi.TYPE_NUMBER,
+                required=False, description="Maximum coordinate distance (default: 100).",
+            ),
+            openapi.Parameter(
+                "limit", openapi.IN_QUERY, type=openapi.TYPE_INTEGER,
+                required=False, description="Maximum candidates to return (default: 20).",
+            ),
+        ],
+        responses={200: "Next-link candidates", 400: "Validation error"},
+    )
+    @action(detail=True, methods=["get"], url_path="next-link-candidates")
+    def next_link_candidates(self, request, pk=None):
+        serializer = NextLinkCandidateRequestSerializer(data=request.query_params, context={"project_id": pk})
+        serializer.is_valid(raise_exception=True)
+        return Response({"status": "success", "data": serializer.get_data()}, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(
         operation_description=(

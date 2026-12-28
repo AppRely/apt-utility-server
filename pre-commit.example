@@ -1,11 +1,20 @@
-cd $(git rev-parse --show-toplevel)
+#!/bin/sh
 
-NAME=$(basename `git rev-parse --show-toplevel`)_web_1
-docker ps | grep $NAME &> /dev/null
-CONTAINER_EXISTS=$?
+cd "$(git rev-parse --show-toplevel)" || exit 1
 
-if [[ CONTAINER_EXISTS -eq 0 ]]; then
-    docker exec $NAME pre-commit run --all-files
+NAME="$(basename "$(git rev-parse --show-toplevel)")_web_1"
+
+if docker ps --format '{{.Names}}' | grep -Fxq "$NAME"; then
+    echo "Docker container found: $NAME"
+    echo "Running pre-commit checks..."
+
+    docker exec "$NAME" \
+        git config --global --replace-all safe.directory /app || exit 1
+
+    docker exec -w /app "$NAME" \
+        pre-commit run --all-files
+
+    exit $?
 else
     echo "Please run first docker-compose up before you try to commit."
     exit 1

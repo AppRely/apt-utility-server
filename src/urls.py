@@ -43,6 +43,7 @@ urlpatterns = [
     path("api/v1/token/", TokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("api/v1/token/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
     path("api/v1/", include((router.urls, "v1"))),
+    path("api/v1/ai/", include("src.ai_assistant.urls")),
     path(
         "api/v1/password_reset/",
         include("django_rest_passwordreset.urls", namespace="password_reset"),
