@@ -28,7 +28,13 @@ from .claude.configuration import (
 )
 from .claude.token_tracking import get_usage, reset_usage, start_usage_tracking
 from .conversation_state import ConversationState
-from .serializers import AiRequestSerializer, ApiKeyConfigurationSerializer, ApiKeyModelsSerializer
+from .models import Conversation, ConversationMessage
+from .serializers import (
+    AiRequestSerializer,
+    ApiKeyConfigurationSerializer,
+    ApiKeyModelsSerializer,
+    ConversationSerializer,
+)
 from .write.candidate_selection import CandidateSelectionState
 from .write.confirmation_state import ConfirmationState
 from .write.executor import cancel_confirmed, execute_confirmed
@@ -41,6 +47,17 @@ logger = logging.getLogger(__name__)
 
 def _response_text(payload):
     return payload.get("response") or payload.get("message")
+
+
+def _persist_assistant_response(conversation, response_text):
+    """Persist a meaningful assistant response and refresh conversation metadata."""
+    if isinstance(response_text, str) and response_text.strip():
+        ConversationMessage.objects.create(
+            conversation=conversation,
+            role="assistant",
+            content=response_text,
+        )
+    conversation.save(update_fields=["title", "updated_at"])
 
 
 @api_view(["GET"])
@@ -59,6 +76,69 @@ def status(request):
             "model": model if configured else None,
         }
     )
+
+
+def _owned(conversation_id, client_id):
+    try:
+        return Conversation.objects.get(id=conversation_id, client_id=client_id)
+    except (Conversation.DoesNotExist, ValueError):
+        return None
+
+
+@api_view(["GET", "POST"])
+@permission_classes([AllowAny])
+def conversations(request):
+    serializer = ConversationSerializer(data=request.data if request.method == "POST" else request.query_params)
+    serializer.is_valid(raise_exception=True)
+    client_id = serializer.validated_data["client_id"]
+    if request.method == "POST":
+        conversation = Conversation.objects.create(
+            client_id=client_id, title=serializer.validated_data.get("title", "New conversation")
+        )
+        return Response({"conversation_id": str(conversation.id), "title": conversation.title}, status=201)
+    return Response(
+        {
+            "conversations": [
+                {"conversation_id": str(c.id), "title": c.title, "updated_at": c.updated_at}
+                for c in Conversation.objects.filter(client_id=client_id).order_by("-updated_at")
+            ]
+        }
+    )
+
+
+@api_view(["GET", "PATCH", "DELETE"])
+@permission_classes([AllowAny])
+def conversation_detail(request, conversation_id):
+    serializer = ConversationSerializer(data=request.data or request.query_params)
+    serializer.is_valid(raise_exception=True)
+    conversation = _owned(conversation_id, serializer.validated_data["client_id"])
+    if not conversation:
+        return Response({"error": "Conversation not found."}, status=404)
+    if request.method == "GET":
+        return Response(
+            {
+                "conversation_id": str(conversation.id),
+                "title": conversation.title,
+                "created_at": conversation.created_at,
+                "updated_at": conversation.updated_at,
+                "messages": [
+                    {
+                        "id": m.id,
+                        "role": m.role,
+                        "content": m.content,
+                        "metadata": m.metadata,
+                        "created_at": m.created_at,
+                    }
+                    for m in conversation.messages.order_by("created_at")
+                ],
+            }
+        )
+    if request.method == "PATCH":
+        conversation.title = serializer.validated_data.get("title", conversation.title)[:200]
+        conversation.save(update_fields=["title", "updated_at"])
+        return Response({"conversation_id": str(conversation.id), "title": conversation.title})
+    conversation.delete()
+    return Response(status=204)
 
 
 def _process_ai_request(request, activity_queue=None, cancel_event=None):
@@ -85,10 +165,24 @@ def _process_ai_request(request, activity_queue=None, cancel_event=None):
             request_id,
             serializer.validated_data.get("project_id"),
         )
-        conversation_id, conversation = ConversationState().get_or_create(
-            serializer.validated_data.get("conversation_id")
+        client_id = serializer.validated_data["client_id"]
+        durable = (
+            _owned(serializer.validated_data.get("conversation_id"), client_id)
+            if serializer.validated_data.get("conversation_id")
+            else None
         )
+        if serializer.validated_data.get("conversation_id") and not durable:
+            return Response(
+                {"success": False, "response": "Conversation not found.", "request_id": request_id}, status=404
+            )
+        durable = durable or Conversation.objects.create(client_id=client_id)
+        conversation_id, conversation = ConversationState().get_or_create(str(durable.id))
+        if not conversation.get("history"):
+            conversation["history"] = list(durable.messages.order_by("-created_at")[:6].values("role", "content"))[::-1]
         message = serializer.validated_data["message"]
+        ConversationMessage.objects.create(conversation=durable, role="user", content=message)
+        if durable.title == "New conversation":
+            durable.title = message[:80].strip() or "New conversation"
         project_id = serializer.validated_data.get("project_id")
         deterministic_response = dispatch_write_intent(
             message=message,
@@ -98,6 +192,7 @@ def _process_ai_request(request, activity_queue=None, cancel_event=None):
             usage=get_usage,
         )
         if deterministic_response is not None:
+            _persist_assistant_response(durable, deterministic_response.data.get("response"))
             deterministic_ok = bool(deterministic_response.data.get("success"))
             record_activity(
                 stage="request",
@@ -119,6 +214,7 @@ def _process_ai_request(request, activity_queue=None, cancel_event=None):
                 ]
             )[-6:]
             ConversationState().save(conversation_id, conversation)
+            _persist_assistant_response(durable, simple_response)
             return Response(
                 {
                     "success": True,
@@ -150,6 +246,7 @@ def _process_ai_request(request, activity_queue=None, cancel_event=None):
         conversation["pending_data"] = result.get("pending_data")
         conversation["pending_link"] = result.get("action")
         ConversationState().save(conversation_id, conversation)
+        _persist_assistant_response(durable, result.get("response"))
         record_activity(stage="request", message="AI request completed", status="completed")
         return Response(
             {

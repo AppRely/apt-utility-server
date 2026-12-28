@@ -125,3 +125,18 @@ def prepare_interpolation_preview(*, project_id, object_ids=None):
         "expected_changes": "Create interpolated frame data for the reported internal gaps.",
         "mutates_data": True,
     }
+
+
+def prepare_code_update_preview(*, project, relative_path, new_content, expected_sha256, diff_preview, summary):
+    """Build a mutation-free confirmation preview for updating an existing codebase file."""
+    return {
+        "action_kind": "code_update",
+        "project_id": 0,
+        "project": project,
+        "relative_path": relative_path,
+        "new_content": new_content,
+        "expected_sha256": expected_sha256,
+        "diff_preview": diff_preview,
+        "summary": summary,
+        "mutates_data": True,
+    }

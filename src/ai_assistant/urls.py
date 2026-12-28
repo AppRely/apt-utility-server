@@ -6,6 +6,8 @@ from .views import (
     cancel_write,
     configure_api_key,
     confirm_write,
+    conversation_detail,
+    conversations,
     models_for_api_key,
     request_assistant,
     select_link_candidate,
@@ -17,6 +19,8 @@ app_name = "ai_assistant"
 urlpatterns = [
     path("status/", status, name="status"),
     path("request/", request_assistant, name="request"),
+    path("conversations/", conversations, name="conversations"),
+    path("conversations/<uuid:conversation_id>/", conversation_detail, name="conversation-detail"),
     path("write/confirm/", confirm_write, name="write-confirm"),
     path("write/cancel/", cancel_write, name="write-cancel"),
     path("link/select/", select_link_candidate, name="link-select"),

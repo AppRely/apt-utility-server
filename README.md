@@ -18,6 +18,7 @@ Automated tracking data can contain identity switches, missing frames, broken tr
 - Snapshot-based undo and redo for supported editing operations
 - Trajectory gap, length, linking, clipping, timeline, and confusion review tools
 - Activity history and CSV export
+- Integrated Claude AI Assistant (`CHAT`, `DATA` read/write, and guarded `CODE` workflows)
 - Versioned `.trk` export rebuilt from the current database state
 - Swagger UI, ReDoc, and health-check endpoints
 
@@ -85,6 +86,7 @@ apt-utility-server/
 │   │   ├── serializers.py    # Input validation and response schemas
 │   │   ├── urls.py           # Video router registration
 │   │   └── views.py          # Video API actions
+│   ├── ai_assistant/         # Claude AI Assistant (agents, tools, confirmation flow)
 │   ├── urls.py               # Root routes and API documentation URLs
 │   └── wsgi.py               # WSGI application
 ├── .env.dist                 # Local environment template
@@ -97,6 +99,8 @@ apt-utility-server/
 
 ## Documentation
 
+- [CLAUDE.md](CLAUDE.md) – AI Assistant overview, `CHAT`/`DATA`/`CODE` flow diagrams, run/test commands, and safety rules.
+- [AI Assistant Examples](docs/AI_ASSISTANT_EXAMPLES.md) – Prompt/response examples and UI screenshots.
 - [User Guide](docs/USER_GUIDE.md) – Cross-platform setup, application access, operational commands, and troubleshooting.
 - [Launcher Guide](docs/LAUNCHER_GUIDE.md) – One-command startup/shutdown (`./start-apt.sh` / `./stop-apt.sh`), legacy container cleanup, and diagnostics.
 - [API Documentation](docs/API_DOCUMENTATION.md) – Video API groups, endpoint purposes, inputs, formats, and workflows.

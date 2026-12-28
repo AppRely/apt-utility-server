@@ -5,6 +5,12 @@ class AiRequestSerializer(serializers.Serializer):
     message = serializers.CharField(allow_blank=False, trim_whitespace=True)
     project_id = serializers.IntegerField(required=False, allow_null=True)
     conversation_id = serializers.CharField(required=False, allow_blank=False, trim_whitespace=True)
+    client_id = serializers.UUIDField(required=True)
+
+
+class ConversationSerializer(serializers.Serializer):
+    client_id = serializers.UUIDField(required=True)
+    title = serializers.CharField(required=False, allow_blank=False, max_length=200)
 
 
 class ApiKeyConfigurationSerializer(serializers.Serializer):

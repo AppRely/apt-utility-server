@@ -1,3 +1,5 @@
+import uuid
+
 from django.db import models
 
 
@@ -48,3 +50,27 @@ class AiProviderConfiguration(models.Model):
 
     class Meta:
         db_table = "ai_provider_configuration"
+
+
+class Conversation(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    client_id = models.UUIDField()
+    title = models.CharField(max_length=200, default="New conversation")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "ai_conversation"
+        indexes = [models.Index(fields=["client_id", "-updated_at"])]
+
+
+class ConversationMessage(models.Model):
+    conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name="messages")
+    role = models.CharField(max_length=16, choices=(("user", "user"), ("assistant", "assistant")))
+    content = models.TextField()
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "ai_conversation_message"
+        indexes = [models.Index(fields=["conversation", "created_at"])]

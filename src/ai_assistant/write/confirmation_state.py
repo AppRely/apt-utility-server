@@ -59,8 +59,8 @@ class ConfirmationState:
         return f"{self.key_prefix}{confirmation_id}"
 
     def create(self, preview):
-        if not isinstance(preview, dict) or preview.get("action_kind") not in {"link", "interpolation"}:
-            raise ValueError("A validated link or interpolation preview is required.")
+        if not isinstance(preview, dict) or preview.get("action_kind") not in {"link", "interpolation", "code_update"}:
+            raise ValueError("A validated link, interpolation, or code_update preview is required.")
         if not preview.get("mutates_data"):
             raise ValueError("Only mutation previews can require confirmation.")
 

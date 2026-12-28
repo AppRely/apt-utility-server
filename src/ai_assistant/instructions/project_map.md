@@ -7,6 +7,16 @@
 - Import with `@/…`; aliases cover `components`, `features`, `hooks`, `lib`, `store`, `utils`, `schemas`, and `types`.
 - API helpers are one function-oriented file each under `src/lib/api`. They use `NEXT_PUBLIC_SERVER_ENDPOINT` and `fetch`; React Query is used by consuming components.
 
+## Key UI files
+
+- `src/components/dashboard/Sidebar.tsx` — annotation sidebar (`Swap`, `Break`, `Link`, `Delete`, `Clip` buttons, Object List, AI Generated Pages).
+- `src/components/dashboard/BulkLinkPanel.tsx` — `Bulk Link` and `Bulk Delete` controls.
+- `src/components/dashboard/DynamicVideo.tsx` — video player, frame canvas, and timeline container.
+- `src/components/annotation/AnnotationLandingPage.tsx` — projects table, upload/create trigger, delete, and TRK export.
+- `src/components/ai-assistant/AIAssistant.tsx` — AI Assistant chat widget and action confirmation cards.
+- `src/components/annotation/CreateProjectModal.tsx` — new project upload modal.
+- `src/app/ai-settings/page.tsx` — Anthropic API key & Claude model settings page.
+
 ## API helpers
 
 Project and activity:

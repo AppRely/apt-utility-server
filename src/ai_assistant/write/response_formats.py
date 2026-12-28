@@ -14,3 +14,14 @@ def format_interpolation_preview(preview):
         "Filling these gaps will modify project data and create an undoable "
         "backend operation.\n\nDo you want to fill the missing trajectory gaps?"
     )
+
+
+def format_code_update_preview(preview):
+    relative_path = preview.get("relative_path", "")
+    file_name = relative_path.rsplit("/", 1)[-1] or relative_path
+    summary = preview.get("summary", "")
+    return (
+        f"Ready to update {file_name}:\n"
+        f"- {summary}\n\n"
+        "No changes have been applied yet. Click Confirm Update to save, or Cancel Update to discard."
+    )
