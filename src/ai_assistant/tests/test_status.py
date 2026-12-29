@@ -3,7 +3,7 @@ from django.urls import resolve, reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from src.users.test.factories import UserFactory
+from src.users.tests.factories import UserFactory
 
 
 class AiAssistantStatusTests(APITestCase):

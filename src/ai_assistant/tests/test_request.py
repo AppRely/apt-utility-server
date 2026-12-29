@@ -6,7 +6,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from src.ai_assistant.claude.token_tracking import get_usage, start_usage_tracking
-from src.users.test.factories import UserFactory
+from src.users.tests.factories import UserFactory
 
 
 class AiRequestTests(APITestCase):
